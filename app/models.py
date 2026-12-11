@@ -1,7 +1,55 @@
 """Pydantic wire models shared by the REST API, the MCP server and the web UI."""
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
 from pydantic import BaseModel, Field
+
+# Resume input is already parsed by Elip. It is personal, untrusted data: these
+# caps keep a rogue caller from sending a whole book through the service.
+ResumeText = Annotated[str, Field(max_length=500)]
+
+
+class ResumeProject(BaseModel):
+    """One project from a parsed resume. No resume parsing happens here."""
+
+    title: str = Field(..., min_length=1, max_length=200)
+    bullets: list[ResumeText] = Field(default_factory=list, max_length=20)
+    repo: str | None = Field(default=None, max_length=200)
+
+
+ResumeStatus = Literal["matched", "missing", "ambiguous", "unmatched"]
+
+
+class ResumeSummary(BaseModel):
+    """Both directions of the resume/GitHub comparison.
+
+    `missing_from_resume` is only populated when the caller says the resume list
+    is complete; an incomplete list can say "not mentioned", not "missing".
+    """
+
+    matched: list[str] = Field(default_factory=list)
+    missing_from_resume: list[str] = Field(default_factory=list)
+    missing_resume_projects: list[str] = Field(default_factory=list)
+    ambiguous: list[str] = Field(default_factory=list)
+    unmatched_resume_projects: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+class ResumeMatch(BaseModel):
+    """One parsed resume project, matched (or deliberately not matched) to a repo.
+
+    `status` is a string enum. `missing` is only used when we have a repo hint
+    that matched nothing, or when the caller declares the resume list complete.
+    Otherwise a no-match is `unmatched`: we cannot tell whether it is missing.
+    """
+
+    title: str
+    status: ResumeStatus
+    repo: str | None = None
+    repo_url: str = ""
+    candidates: list[str] = Field(default_factory=list)
+    match_reason: str = "no_match"
 
 
 class GithubProfile(BaseModel):
@@ -12,6 +60,54 @@ class GithubProfile(BaseModel):
     public_repos: int = 0
     followers: int = 0
     html_url: str
+
+
+ClaimSource = Literal["claim", "readme", "requirements.txt", "pyproject.toml", "package.json"]
+
+
+class Claim(BaseModel):
+    """One resume claim. Already parsed by Elip; never sent to an LLM here."""
+
+    text: str = Field(..., min_length=1, max_length=1000)
+    repo: str | None = Field(default=None, max_length=200)
+
+
+class ClaimSpan(BaseModel):
+    """A verbatim span. Tests assert every text is a substring of its source."""
+
+    source: ClaimSource
+    text: str
+
+
+class ClaimVerdict(BaseModel):
+    text: str
+    repo: str | None = None
+    verdict: Literal["supported", "not_evidenced", "contradicted"]
+    reason: str
+    claim_span: ClaimSpan
+    evidence_spans: list[ClaimSpan] = Field(default_factory=list)
+    note: str = ""
+    # "deterministic" is the default and the final authority on contradictions.
+    # "llm" means a validated LLM-judge span was used for a claim that the
+    # deterministic pass left as `not_evidenced`.
+    judge: Literal["deterministic", "llm"] = "deterministic"
+    fault_type: str = "none"
+
+
+class ClaimMeta(BaseModel):
+    llm_used: bool = False
+    llm_calls: int = 0
+    llm_cost_usd: float = 0.0
+    embeddings_used: bool = False
+    repos_analyzed: int = 0
+    elapsed_ms: int = 0
+    notes: list[str] = Field(default_factory=list)
+
+
+class ClaimReport(BaseModel):
+    profile: GithubProfile
+    claims: list[ClaimVerdict]
+    meta: ClaimMeta
 
 
 class Requirements(BaseModel):
@@ -40,9 +136,10 @@ class ProjectCard(BaseModel):
     has_demo: bool = False
     needs_readme: bool = False
     weak_evidence: bool = False
-    # Raw README is used only for grounding/attribution checks. It is untrusted
-    # input and must never be serialised to clients or sent back to the model.
+    # Raw README and dependency manifests are used only for grounding/claim
+    # checks. They are untrusted input and must never be serialised to clients.
     readme: str = Field(default="", exclude=True)
+    dependency_files: dict[str, str] = Field(default_factory=dict, exclude=True)
 
 
 class ScoreBreakdown(BaseModel):
@@ -67,6 +164,9 @@ class RankedProject(BaseModel):
     bullets_are_drafts: bool = True
     needs_readme: bool = False
     weak_evidence: bool = False
+    # Reverse view: is this repo in the supplied resume projects? None means no
+    # resume was supplied. "missing" only when the caller says the list is complete.
+    resume_status: ResumeStatus | None = None
 
 
 class SkippedRepo(BaseModel):
@@ -103,4 +203,6 @@ class RankResponse(BaseModel):
     gaps: list[str] = Field(default_factory=list)
     skipped: list[SkippedRepo] = Field(default_factory=list)
     leave_off: list[LeaveOffProject] = Field(default_factory=list)
+    resume_matches: list[ResumeMatch] = Field(default_factory=list)
+    resume_summary: ResumeSummary | None = None
     meta: RankMeta
