@@ -12,8 +12,8 @@ from pydantic import BaseModel, Field
 
 from .config import ROOT, settings
 from .github import GithubError
-from .models import RankResponse
-from .service import rank_for_jd
+from .models import Claim, ClaimReport, RankResponse, ResumeProject
+from .service import rank_for_jd, verify_claims_for_profile
 
 
 class UTF8JSONResponse(JSONResponse):
@@ -45,6 +45,17 @@ STATIC = ROOT / "static"
 class RankRequest(BaseModel):
     github: str = Field(..., max_length=200, description="GitHub username or profile URL")
     jd: str = Field(..., description="Full job description text")
+    # Already parsed by Elip. Optional; omitting it keeps the old behaviour.
+    resume_projects: list[ResumeProject] | None = Field(default=None, max_length=50)
+    resume_complete: bool = Field(
+        default=False,
+        description="Set true only if these are all of the candidate's resume projects.",
+    )
+
+
+class VerifyClaimsRequest(BaseModel):
+    github: str = Field(..., max_length=200)
+    claims: list[Claim] = Field(..., min_length=1, max_length=50)
 
 
 # --- per-IP rate limiting (in-process, good enough for a single demo box) ----
@@ -86,7 +97,7 @@ def _rate_limited(ip: str) -> tuple[bool, str]:
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if request.url.path == "/api/rank" and request.method == "POST":
+    if request.method == "POST" and request.url.path in {"/api/rank", "/api/verify-claims"}:
         limited, message = _rate_limited(_client_ip(request))
         if limited:
             return UTF8JSONResponse(status_code=429, content={"detail": message})
@@ -114,7 +125,20 @@ async def rank(payload: RankRequest) -> RankResponse:
             detail=f"Job description is too long (max {settings.max_jd_chars:,} chars).",
         )
     try:
-        return await rank_for_jd(payload.github, payload.jd)
+        return await rank_for_jd(
+            payload.github,
+            payload.jd,
+            payload.resume_projects,
+            payload.resume_complete,
+        )
+    except GithubError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/verify-claims", response_model=ClaimReport)
+async def verify_claims(payload: VerifyClaimsRequest) -> ClaimReport:
+    try:
+        return await verify_claims_for_profile(payload.github, payload.claims)
     except GithubError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -149,8 +173,46 @@ async def server_card() -> JSONResponse:
                         "properties": {
                             "github": {"type": "string"},
                             "jd": {"type": "string"},
+                            "resume_projects": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "title": {"type": "string"},
+                                        "bullets": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "repo": {"type": "string"},
+                                    },
+                                    "required": ["title"],
+                                },
+                            },
+                            "resume_complete": {"type": "boolean"},
                         },
                         "required": ["github", "jd"],
+                    },
+                },
+                {
+                    "name": "verify_claims",
+                    "description": "Verify resume claims against a GitHub project's README/deps.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "github": {"type": "string"},
+                            "claims": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "text": {"type": "string"},
+                                        "repo": {"type": "string"},
+                                    },
+                                    "required": ["text"],
+                                },
+                            },
+                        },
+                        "required": ["github", "claims"],
                     },
                 },
                 {
