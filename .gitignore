@@ -11,3 +11,7 @@ build/
 .DS_Store
 Thumbs.db
 .e2e.json
+# Local resume fixtures are personal data; never commit or ship them.
+data/
+# Hashed LLM-judge cache; never contains claim text.
+.cache/
