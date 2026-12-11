@@ -303,6 +303,7 @@ def heuristic_card(repo: Repo) -> ProjectCard:
         needs_readme=needs_readme,
         weak_evidence=weak_evidence,
         readme=readme,
+        dependency_files=dict(repo.dependency_files),
     )
 
 
