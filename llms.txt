@@ -13,11 +13,26 @@ too thin), an explicit leave-off list, and a skipped list with reasons.
 ## For agents
 
 - MCP server: stdio via `python mcp_server.py`; Streamable HTTP via `python mcp_server.py --http`.
-- Tools: `rank_projects_for_jd(github, jd, top_n)` and `get_github_projects(github, limit)`.
+- Tools: `rank_projects_for_jd(github, jd, top_n, resume_projects?, resume_complete?)`, `verify_claims(github, claims)` and `get_github_projects(github, limit)`.
 - Server card: `/.well-known/mcp/server-card.json`.
-- REST: `POST /api/rank` with JSON `{"github": "...", "jd": "..."}`. OpenAPI at `/openapi.json`, docs at `/docs`.
+- REST: `POST /api/rank` with JSON `{"github": "...", "jd": "...", "resume_projects": [{"title": "...", "repo": "..."}]}` and `POST /api/verify-claims` with `{"github": "...", "claims": [{"text": "...", "repo": "..."}]}`. OpenAPI at `/openapi.json`, docs at `/docs`.
 - Health: `GET /api/health`.
-- Response includes `projects[]`, `gaps[]`, `leave_off[]`, `skipped[]` and `meta`.
+- Response includes `projects[]`, `gaps[]`, `leave_off[]`, `skipped[]`, optional `resume_matches[]` / `resume_summary`, and `meta`.
+
+## Resume matching and claim checks
+
+Resume input is optional. Matching uses a repo hint or exact/near-exact title only;
+bullets are never inspected. Status is `matched`, `missing`, `ambiguous` or
+`unmatched`; ambiguous results list candidates instead of guessing, and `missing` is
+only used with a failed repo hint or when the caller marks the project list complete.
+
+Claim verification is deterministic: numbers with units, tool/library names from the
+README, dependency files and the fixed skills list. It returns `supported`,
+`not_evidenced` (unverified, not false) or `contradicted`, each with verbatim spans.
+Numbers are normalised before comparison and within 5% counts as supported with a
+note. Contradictions need the same metric with a materially different number, or an
+explicit README negation. Resume and claim text never goes to an LLM, is never logged
+or written to disk, and requests that contain it bypass the response cache.
 
 ## What it does not do
 
