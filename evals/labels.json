@@ -1,0 +1,5 @@
+{
+  "_instructions": "Fill this with independent human labels to make the eval meaningful. For each JD id from evals/fixtures.py, list the project names (from evals/fixtures.py) that a developer would genuinely put on their resume for that role. Leave labels empty to fall back to the developer-authored fixtures (which are marked PROVISIONAL).",
+  "note": "independent human labels",
+  "labels": {}
+}
