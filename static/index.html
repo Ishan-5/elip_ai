@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RepoRank - your projects, ranked for the JD</title>
+  <meta name="description" content="Paste a GitHub profile and a job description. Get your projects ranked for that role, with reasons, gaps, skipped repos and draft resume bullets." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0f14'/%3E%3Cpath d='M18 44V24l14 20V24' stroke='%23b6f36b' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='44' cy='36' r='6' fill='%237c9cff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">
+      <span class="logo">◈</span>
+      <span>RepoRank</span>
+      <span class="tag">github → jd</span>
+    </a>
+    <nav>
+      <a href="/docs" target="_blank" rel="noopener">API docs</a>
+      <a href="#how">How it works</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>Your best projects,<br /><em>picked for this JD.</em></h1>
+      <p class="sub">
+        Paste your public GitHub profile and the job description. RepoRank reads your repos,
+        scores them against what the role actually asks for, and tells you what to put on the
+        resume - with the reasons, the gaps, and <em>draft</em> bullets you verify yourself.
+      </p>
+      <div class="pipeline" aria-hidden="true">
+        <span>github api</span><i>→</i><span>project cards</span><i>→</i><span>jd requirements</span><i>→</i><span class="hot">hybrid ranking</span><i>→</i><span>bullets</span>
+      </div>
+    </section>
+
+    <form id="rank-form" class="panel form" autocomplete="off">
+      <div class="fields">
+        <label class="field">
+          <span class="label">GitHub profile <small>public repos only</small></span>
+          <input id="github" name="github" type="text" spellcheck="false"
+                 placeholder="https://github.com/username" required />
+        </label>
+        <label class="field">
+          <span class="label">Job description <small>paste the whole thing</small></span>
+          <textarea id="jd" name="jd" rows="9" required
+                    placeholder="Paste the role: responsibilities, must-haves, nice-to-haves..."></textarea>
+        </label>
+      </div>
+      <div class="actions">
+        <button id="run" type="submit">Rank my projects <span class="arrow">→</span></button>
+        <button id="example" type="button" class="ghost">Try an example</button>
+        <span id="status" class="status" role="status"></span>
+      </div>
+      <p class="fineprint">
+        Free &amp; read-only. We fetch your public repos with the GitHub API, read READMEs and
+        dependency files, and never post or write anything. Bullets are drafts, and every
+        excluded repo is listed with a reason. LLM drafting is optional - without a key it runs
+        on deterministic heuristics.
+      </p>
+    </form>
+
+    <section id="results" hidden aria-live="polite"></section>
+
+    <section id="how" class="panel how">
+      <h2>How the ranking works</h2>
+      <div class="grid3">
+        <div>
+          <h3><span class="dot lime"></span> Skill coverage · 55%</h3>
+          <p>Must-have skills from the JD are canonicalised ("postgres" ≈ "PostgreSQL" ≈ "sql") and checked against README text, repo topics and dependency files (requirements.txt, pyproject.toml, package.json).</p>
+        </div>
+        <div>
+          <h3><span class="dot blue"></span> Text relevance · 30%</h3>
+          <p>TF-IDF cosine over your project text vs the JD. This is lexical word overlap, not semantic search - RepoRank ships no embedding model.</p>
+        </div>
+        <div>
+          <h3><span class="dot amber"></span> Quality signals · 15%</h3>
+          <p>Recency, documentation depth, stars and whether the project has a live demo - so a runnable project beats a dead one.</p>
+        </div>
+      </div>
+      <p class="note">
+        Ranking is deterministic and runs over every usable repo before anything is displayed.
+        Repos that are skipped (forks, empty repos, beyond the analysis cap) and repos that
+        should stay off the resume are reported explicitly. The <a href="/docs" target="_blank" rel="noopener">API</a>
+        also exposes a <code>rank_projects_for_jd</code> MCP tool, so an agent like Elip's can call the
+        endpoint or add it as a tool when a candidate drops a GitHub link.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <span>RepoRank · built for the Elip AI internship</span>
+    <span class="sep">·</span>
+    <a href="/api/health" target="_blank" rel="noopener">health</a>
+    <a href="/llms.txt" target="_blank" rel="noopener">llms.txt</a>
+    <a href="/openapi.json" target="_blank" rel="noopener">openapi</a>
+  </footer>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
