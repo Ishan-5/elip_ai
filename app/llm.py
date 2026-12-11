@@ -19,10 +19,20 @@ log = logging.getLogger("reporank.llm")
 
 
 class LLMResult:
-    def __init__(self, data: dict[str, Any] | None, used: bool, error: str | None = None):
+    def __init__(
+        self,
+        data: dict[str, Any] | None,
+        used: bool,
+        error: str | None = None,
+        *,
+        usage: dict[str, int] | None = None,
+        model: str | None = None,
+    ):
         self.data = data
         self.used = used and data is not None
         self.error = error
+        self.usage = usage or {}
+        self.model = model
 
 
 def _extract_json(text: str) -> dict[str, Any] | None:
@@ -88,8 +98,19 @@ async def chat_json(
         content = body["choices"][0]["message"].get("content") or ""
         data = _extract_json(content)
         if data is None:
-            return LLMResult(None, used=False, error="unparseable_json")
-        return LLMResult(data, used=True)
+            return LLMResult(
+                None,
+                used=False,
+                error="unparseable_json",
+                usage=body.get("usage") or {},
+                model=body.get("model") or settings.groq_model,
+            )
+        return LLMResult(
+            data,
+            used=True,
+            usage=body.get("usage") or {},
+            model=body.get("model") or settings.groq_model,
+        )
     except Exception as exc:  # noqa: BLE001 - optional feature, never break the request
         log.warning("Groq call failed: %s", exc)
         return LLMResult(None, used=False, error=type(exc).__name__)
