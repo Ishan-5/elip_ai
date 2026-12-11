@@ -17,6 +17,13 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
 def _csv(name: str, default: str = "") -> list[str]:
     raw = os.getenv(name, default) or ""
     return [part.strip() for part in raw.split(",") if part.strip()]
@@ -38,6 +45,13 @@ class Settings:
     readme_timeout_seconds: int = _int("README_TIMEOUT_SECONDS", 30)
     readme_concurrency: int = _int("README_CONCURRENCY", 8)
     llm_timeout_seconds: int = _int("LLM_TIMEOUT_SECONDS", 45)
+    # Optional pricing for the claim-judge eval. Zero means "tokens reported,
+    # cost not priced" rather than inventing a vendor price.
+    llm_input_cost_per_1m: float = _float("LLM_INPUT_COST_PER_1M", 0.0)
+    llm_output_cost_per_1m: float = _float("LLM_OUTPUT_COST_PER_1M", 0.0)
+    claim_judge_cache_dir: str = (
+        os.getenv("CLAIM_JUDGE_CACHE_DIR") or str(ROOT / ".cache" / "claim_judge")
+    )
 
     # Abuse protection. Defaults are intentionally low for a public demo.
     rate_limit_per_min: int = _int("RATE_LIMIT_PER_MIN", 8)
