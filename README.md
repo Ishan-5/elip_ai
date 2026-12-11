@@ -1,0 +1,212 @@
+# RepoRank
+
+> Rank a candidate's public GitHub projects against a job description, with reasons, skill gaps and **draft** resume bullets.
+
+RepoRank takes a GitHub profile URL and a JD. It reads the profile's **public** repos
+through the GitHub REST API, turns each README (plus dependency files) into an
+evidence-backed project card, parses the JD into must-have / nice-to-have skills, and
+scores every usable project with an explainable hybrid ranker. The output is:
+
+- a ranked shortlist of what to put on the resume,
+- a plain-language reason per project (`matched`, `missing`, score breakdown),
+- **draft** bullets with the evidence they came from (verify before pasting),
+- an explicit **leave-off** list and a **not-considered / skipped** list, each with a reason,
+- the requirements no project covers (`gaps`).
+
+Free for candidates, read-only on GitHub, and works with **no LLM key** (deterministic
+heuristic mode) or with **Groq `openai/gpt-oss-120b`** for better summaries and bullet
+drafting. The LLM never decides the ranking.
+
+## Why it exists
+
+Elip's AI career agent already reads resumes and matches people to jobs. Resume
+tailoring is the missing wedge: candidates have public work on GitHub, but no idea
+which projects to surface for a given role. RepoRank is that wedge as a small,
+plug-and-play service.
+
+## Quickstart
+
+```bash
+# from the repo root
+python -m venv .venv
+.venv\Scripts\activate          # Windows
+# source .venv/bin/activate     # macOS / Linux
+pip install -r requirements-dev.txt
+
+uvicorn app.main:app --reload --port 8000
+```
+
+Open http://127.0.0.1:8000 - paste a profile + JD, or hit **Try an example**.
+
+```bash
+# same thing through the API
+curl -X POST http://127.0.0.1:8000/api/rank \
+  -H "Content-Type: application/json" \
+  -d "{\"github\":\"https://github.com/karpathy\",\"jd\":\"Requirements\n- Python\n- FastAPI\n- Docker\"}"
+```
+
+API docs: http://127.0.0.1:8000/docs
+
+## How the ranking works
+
+| Component | Weight | What it does |
+|---|---|---|
+| Skill coverage | 55% | Canonicalises JD skills (`postgres` -> `postgresql` -> `sql`) and checks README text, topics, language **and dependency files** (`requirements.txt`, `pyproject.toml`, `package.json`) |
+| Text relevance | 30% | TF-IDF cosine between the project text and the JD (lexical, not semantic) |
+| Quality signals | 15% | Recency, README depth, stars, live demo |
+
+Every score is decomposed in the UI and the API (`breakdown.skills`,
+`breakdown.relevance`, `breakdown.quality`), so nothing is a black box.
+
+**No semantic search.** RepoRank ships no embedding model and no vector index; the
+text component is plain TF-IDF term overlap. `meta.embeddings_used` is always `false`.
+The `embeddings` skill in a project card means *that candidate repo* uses search
+embeddings (proven by a retrieval phrase or a dependency such as
+`sentence-transformers`), not that RepoRank embeds anything.
+
+Two guardrails matter more than the weights:
+
+1. **Score before selecting.** Every usable repo is analysed and ranked, then the
+   shortlist is chosen. The old version truncated by popularity/recency first, which
+   silently dropped relevant low-star projects (e.g. a RAG stress-tester at repo #14).
+2. **Nothing disappears silently.** Forks, archived repos, empty repos, profile-README
+   repos, and repos beyond the analysis cap all appear in `skipped` with the reason.
+   Projects that are scored but should stay off the resume appear in `leave_off`.
+
+Evidence rules:
+
+- A skill must be grounded in README text, metadata, or a dependency file. "Python"
+  in the language field alone does not create a claim.
+- "embeddings" requires retrieval/vector context or a real embedding dependency;
+  token/positional embeddings in a transformer tutorial do not count.
+- "LLM evals" requires explicit LLM-eval terminology or an LLM/RAG/agent context.
+- README text is treated as **untrusted input**. Bullets are checked for attribution
+  conflicts ("does not import or depend on…", "consumes over HTTP", "demo only"),
+  invented numbers, and filler. If evidence is thin, RepoRank returns **no bullets**
+  and flags `needs_readme` instead of inventing something.
+
+Ranking is **LLM-independent** on purpose: the LLM only writes summaries and bullet
+drafts. That keeps the eval deterministic and the demo alive without a key.
+
+## MCP server (plug-and-play for agents)
+
+```bash
+python mcp_server.py            # stdio
+python mcp_server.py --http     # Streamable HTTP at http://127.0.0.1:8000/mcp
+```
+
+Claude Desktop / Cursor config:
+
+```json
+{
+  "mcpServers": {
+    "reporank": {
+      "command": "python",
+      "args": ["D:\\elip_ai\\mcp_server.py"]
+    }
+  }
+}
+```
+
+Tools:
+
+- `rank_projects_for_jd(github, jd, top_n)` -> ranked projects, reasons, gaps, draft bullets
+- `get_github_projects(github, limit)` -> structured project cards
+
+An agent like Elip's could add this as a tool, or call the REST endpoint, the moment a
+candidate pastes a GitHub link - no UI change, no new data model. The server card is
+served at `/.well-known/mcp/server-card.json`, and `llms.txt` describes the service
+for machine readers.
+
+## Evals
+
+```bash
+python -m evals.run_eval
+pytest -q
+```
+
+The eval runs **3 hand-written JDs** against **8 fixture projects** (no network, no
+LLM) and reports **hit@3** (primary), standard precision@3 and nDCG@3, next to naive
+baselines: stars-only, recency-only, TF-IDF-only, and the random expectation.
+
+Current result on the **provisional** fixtures:
+
+| Ranker | hit@3 | precision@3 | nDCG@3 |
+|---|---|---|---|
+| RepoRank hybrid | 1.000 | 0.444 | 1.000 |
+| stars only | 0.333 | 0.222 | 0.231 |
+| recency only | 0.333 | 0.222 | 0.333 |
+| TF-IDF only | 1.000 | 0.444 | 0.973 |
+| random (expected) | 0.464 | 0.167 | n/a |
+
+Read this honestly: `1.000` is **three hits out of three JDs**, with labels written
+by the same person who wrote the ranker. It is a **smoke test, not a benchmark and
+not evidence of real-world accuracy**. The hybrid ties TF-IDF-only on hit@3, so this
+set does not show that the skill/quality weights add anything. The only defensible
+signal is that both beat stars/recency/random on these fixtures. Add independent
+labels to `evals/labels.json` before quoting any number to someone else.
+
+## Project layout
+
+```
+app/
+  github.py    GitHub REST ingestion, skip reasons, README + dependency evidence
+  extract.py   README/deps -> project card (heuristic + optional LLM)
+  jd.py        JD -> must-have / nice-to-have skills (heuristic + optional LLM)
+  skills.py    skill taxonomy, aliases, implication closure, dependency mapping
+  rank.py      hybrid scoring, reasons, leave-off list, gaps
+  grounding.py claim/number grounding, attribution + filler checks
+  bullets.py   draft bullets (LLM + template fallback), minimum-evidence gate
+  service.py   orchestration shared by API and MCP
+  main.py      FastAPI app + OpenAPI + server card
+static/        single-page UI (no build step)
+evals/         golden fixtures, baselines, hit@k / nDCG@k gate
+mcp_server.py  MCP tools for Claude/ChatGPT/Cursor-style agents
+scripts/       live checks, audit reproduction, secret scan
+```
+
+## Deploy (Render / Railway)
+
+The image is **built and run locally**, not just written:
+
+```bash
+docker build -t reporank:local .
+docker run --rm -p 8000:8000 --env-file .env reporank:local
+curl http://127.0.0.1:8000/api/health
+```
+
+Verified on Windows/Docker 29.4.3: the container is 272 MB, runs as the non-root
+`appuser`, passes its health check, and a live `POST /api/rank` against `Ishan-5`
+returned `29 analyzed = 12 displayed + 17 left off` with `embeddings_used=false`.
+
+Cloud deploy (Render / Railway) still needs your account/credentials:
+
+1. Push the repo to GitHub.
+2. Render: **New > Web Service > Docker**. Railway: **New Project > Deploy from repo**.
+3. Set env vars: `GROQ_API_KEY` (optional), `GITHUB_TOKEN` (recommended), `MAX_REPOS=14`,
+   `MAX_ANALYZE=30`, and `TRUST_PROXY=1` behind a proxy.
+4. Health check path: `/api/health`.
+
+Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
+
+## Security and limits
+
+- **Public repos only.** The GitHub API is queried without private-repo scopes; a
+  `GITHUB_TOKEN` only raises the rate limit, it does not unlock private code. Forks,
+  archived and empty repos are skipped (and listed).
+- `.env` is gitignored. Keep keys only in `.env` locally and the host's secret store in
+  production. `python scripts/scan_secrets.py` fails on live-looking keys in the tree.
+- If a key was ever pasted into chat or committed: rotate it in the provider console,
+  remove it from history (`git filter-repo` / BFG), then force-push. The old key is
+  dead the moment you rotate it.
+- Per-IP rate limiting (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_PER_DAY`), a JD length cap
+  (`MAX_JD_CHARS`), and a response cache keyed on `(username, normalised JD)`.
+- One cold run makes 2 GitHub API calls (profile + repo list). READMEs and dependency
+  files come from `raw.githubusercontent.com`, outside the API rate limit.
+- Unauthenticated GitHub API = 60 req/hr. Add `GITHUB_TOKEN` (public read only ->
+  5,000/hr). On a shared cloud IP a token is effectively required.
+- The LLM is used for at most a few batched calls per request and never in the ranking
+  path; failures fall back silently to heuristics.
+- Integration guide for Elip: [`docs/INTEGRATION.md`](docs/INTEGRATION.md).
+- Audit findings -> fixes -> tests: [`docs/AUDIT.md`](docs/AUDIT.md).
+- 90-second demo script: [`docs/DEMO.md`](docs/DEMO.md).
