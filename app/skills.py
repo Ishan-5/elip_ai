@@ -302,10 +302,15 @@ for _canon, _aliases in SKILLS.items():
     for _a in _aliases:
         _ALIAS_TO_CANON[_a.lower()] = _canon
 
+# A skill may end a sentence ("Built with Python."), but a bare prefix must not
+# match the first half of a dotted name ("node" inside "node.js").
+_TOKEN_PREFIX = r"(?<![\w+#.-])"
+_TOKEN_SUFFIX = r"(?![\w+#-])(?!\.\w)"
+
 # Pre-compiled regex per alias, longest first so "next.js" wins over "js".
 _ALIAS_PATTERNS: list[tuple[re.Pattern[str], str]] = sorted(
     (
-        (re.compile(r"(?<![\w+#.-])" + re.escape(alias) + r"(?![\w+#.-])", re.IGNORECASE), canon)
+        (re.compile(_TOKEN_PREFIX + re.escape(alias) + _TOKEN_SUFFIX, re.IGNORECASE), canon)
         for alias, canon in _ALIAS_TO_CANON.items()
     ),
     key=lambda pair: len(pair[0].pattern),
@@ -475,7 +480,7 @@ def mentions_skill(text: str, skill: str, *, strict: bool = True) -> bool:
         return _llm_evals_hit(text)
     haystack = f"{text}\n{_split_name_words(text)}"
     return any(
-        re.search(r"(?<![\w+#.-])" + re.escape(alias) + r"(?![\w+#.-])", haystack, re.I)
+        re.search(_TOKEN_PREFIX + re.escape(alias) + _TOKEN_SUFFIX, haystack, re.I)
         for alias in aliases_for(canon)
     )
 
