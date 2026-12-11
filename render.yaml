@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: reporank
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: MAX_REPOS
+        value: "14"
+      - key: MAX_ANALYZE
+        value: "30"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: RATE_LIMIT_PER_MIN
+        value: "8"
+      - key: RATE_LIMIT_PER_DAY
+        value: "200"
