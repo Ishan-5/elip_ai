@@ -18,6 +18,8 @@ import hashlib
 import time
 
 from .bullets import can_write_bullets, llm_bullets, template_bullets
+from .claim_judge import estimate_cost, verify_claim_with_judge
+from .claims import verify_claim
 from .config import settings
 from .extract import build_cards, enrich_cards_with_llm
 from .github import (
@@ -29,14 +31,23 @@ from .github import (
 )
 from .jd import enrich_requirements_with_llm, heuristic_requirements
 from .models import (
+    Claim,
+    ClaimMeta,
+    ClaimReport,
+    ClaimSpan,
+    ClaimVerdict,
     GithubProfile,
     ProjectCard,
     RankMeta,
     RankResponse,
     Requirements,
+    ResumeMatch,
+    ResumeProject,
+    ResumeSummary,
     SkippedRepo,
 )
 from .rank import global_gaps, leave_off_projects, rank_projects, resume_worthy
+from .resume import match_resume_projects, repo_hint_matches, repos_mentioned_in_text
 
 
 def _project_card_by_name(cards: list[ProjectCard]) -> dict[str, ProjectCard]:
@@ -108,7 +119,12 @@ async def analyze_github(github: str) -> tuple[GithubProfile, list[ProjectCard]]
     return _profile_model(profile), cards
 
 
-async def rank_for_jd(github: str, jd: str) -> RankResponse:
+async def rank_for_jd(
+    github: str,
+    jd: str,
+    resume_projects: list[ResumeProject] | None = None,
+    resume_complete: bool = False,
+) -> RankResponse:
     started = time.perf_counter()
     jd = (jd or "").strip()
     if len(jd) < 40:
@@ -116,14 +132,18 @@ async def rank_for_jd(github: str, jd: str) -> RankResponse:
     jd = jd[: settings.max_jd_chars]
 
     username = parse_username(github)
+    # Resume projects are personal data. Never read or write the response cache
+    # when they are present; the cache key would otherwise cover personal text.
+    use_cache = not resume_projects
     cache_key = _cache_key(username, jd)
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        # Return a shallow copy so callers cannot mutate the cached object.
-        warmed = cached.model_copy(deep=True)
-        warmed.meta.cache_hit = True
-        warmed.meta.elapsed_ms = int((time.perf_counter() - started) * 1000)
-        return warmed
+    if use_cache:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            # Return a shallow copy so callers cannot mutate the cached object.
+            warmed = cached.model_copy(deep=True)
+            warmed.meta.cache_hit = True
+            warmed.meta.elapsed_ms = int((time.perf_counter() - started) * 1000)
+            return warmed
 
     profile, repos, skipped = await fetch_profile_bundle(username)
     if not repos:
@@ -172,6 +192,43 @@ async def rank_for_jd(github: str, jd: str) -> RankResponse:
             f"{len(leave_off)} left off = {accounted}."
         )
 
+    resume_matches: list[ResumeMatch] = []
+    resume_summary: ResumeSummary | None = None
+    matched_repos: set[str] = set()
+    ambiguous_candidates: set[str] = set()
+    if resume_projects:
+        resume_matches = match_resume_projects(
+            resume_projects, cards, resume_complete=resume_complete
+        )
+        matched_repos = {
+            match.repo for match in resume_matches if match.status == "matched" and match.repo
+        }
+        ambiguous_candidates = {
+            candidate
+            for match in resume_matches
+            if match.status == "ambiguous"
+            for candidate in match.candidates
+        }
+        resume_summary = ResumeSummary(
+            matched=sorted(matched_repos),
+            missing_resume_projects=[
+                match.title for match in resume_matches if match.status == "missing"
+            ],
+            ambiguous=[match.title for match in resume_matches if match.status == "ambiguous"],
+            unmatched_resume_projects=[
+                match.title for match in resume_matches if match.status == "unmatched"
+            ],
+        )
+        if resume_complete:
+            resume_summary.missing_from_resume = [
+                project.name for project in shortlist if project.name not in matched_repos
+            ]
+        else:
+            resume_summary.note = (
+                "Resume project list is incomplete, so repos not mentioned are marked "
+                "'unmatched', not 'missing'."
+            )
+
     bullets_map: dict[str, list[str]] = {}
     if settings.llm_enabled:
         try:
@@ -187,6 +244,15 @@ async def rank_for_jd(github: str, jd: str) -> RankResponse:
             bullets_map.get(project.name)
             or (template_bullets(card, project.matched) if card else [])
         )
+        if resume_projects:
+            if project.name in matched_repos:
+                project.resume_status = "matched"
+            elif project.name in ambiguous_candidates:
+                project.resume_status = "ambiguous"
+            elif resume_complete:
+                project.resume_status = "missing"
+            else:
+                project.resume_status = "unmatched"
         if not project.bullets:
             no_bullets += 1
 
@@ -224,6 +290,8 @@ async def rank_for_jd(github: str, jd: str) -> RankResponse:
         gaps=gaps,
         skipped=skipped_models,
         leave_off=leave_off,
+        resume_matches=resume_matches,
+        resume_summary=resume_summary,
         meta=RankMeta(
             llm_used=llm_used,
             embeddings_used=False,
@@ -237,5 +305,93 @@ async def rank_for_jd(github: str, jd: str) -> RankResponse:
             notes=notes,
         ),
     )
-    _cache_set(cache_key, response.model_copy(deep=True))
+    if use_cache:
+        _cache_set(cache_key, response.model_copy(deep=True))
     return response
+
+
+def _resolve_claim_card(
+    claim: Claim, cards: list[ProjectCard]
+) -> tuple[ProjectCard | None, str]:
+    """Pick one repo for a claim, or explain why we refuse to guess."""
+    if claim.repo:
+        hits = repo_hint_matches(claim.repo, cards)
+        if len(hits) == 1:
+            return hits[0], ""
+        if len(hits) > 1:
+            return None, f"Repo hint matched {len(hits)} projects; add a more specific hint."
+        return None, "No analyzed public repo matches the supplied repo hint."
+
+    mentioned = repos_mentioned_in_text(claim.text, cards)
+    if len(mentioned) == 1:
+        return mentioned[0], ""
+    if len(mentioned) > 1:
+        return None, "The claim names multiple repos; add a repo hint."
+
+    supported: list[ProjectCard] = []
+    contradicted: list[ProjectCard] = []
+    for card in cards:
+        verdict = verify_claim(claim.text, card)
+        if verdict.verdict == "supported":
+            supported.append(card)
+        elif verdict.verdict == "contradicted":
+            contradicted.append(card)
+    if len(supported) == 1 and not contradicted:
+        return supported[0], ""
+    if len(contradicted) == 1 and not supported:
+        return contradicted[0], ""
+    if len(supported) + len(contradicted) > 1:
+        return None, "The claim fits more than one repo; add a repo hint."
+    return None, "No analyzed repo has evidence for this claim; add a repo hint."
+
+
+async def verify_claims_for_profile(github: str, claims: list[Claim]) -> ClaimReport:
+    """Verify already-parsed resume claims against a public GitHub profile.
+
+    The deterministic verifier runs first. The optional LLM judge is consulted
+    only for claims it leaves as ``not_evidenced``, and a judge span must be an
+    exact README substring. Claim text is sent one claim at a time, never as a
+    full resume, and the disk cache is keyed by a hash rather than the text.
+    """
+    started = time.perf_counter()
+    profile, cards = await analyze_github(github)
+    verdicts: list[ClaimVerdict] = []
+    llm_used = False
+    llm_calls = 0
+    llm_cost = 0.0
+    for claim in claims:
+        card, reason = _resolve_claim_card(claim, cards)
+        if card is None:
+            verdicts.append(
+                ClaimVerdict(
+                    text=claim.text,
+                    repo=claim.repo,
+                    verdict="not_evidenced",
+                    reason=reason,
+                    claim_span=ClaimSpan(source="claim", text=claim.text),
+                )
+            )
+            continue
+        verdict, outcome = await verify_claim_with_judge(claim.text, card)
+        verdict.repo = card.name
+        llm_used = llm_used or outcome.used
+        llm_calls += outcome.calls
+        llm_cost += estimate_cost(outcome.usage)
+        verdicts.append(verdict)
+
+    notes: list[str] = []
+    if not settings.llm_enabled:
+        notes.append("LLM judge disabled (no GROQ_API_KEY): deterministic only.")
+    return ClaimReport(
+        profile=_profile_model(profile),
+        claims=verdicts,
+        meta=ClaimMeta(
+            llm_used=llm_used,
+            llm_calls=llm_calls,
+            llm_cost_usd=round(llm_cost, 6),
+            embeddings_used=False,
+            repos_analyzed=len(cards),
+            elapsed_ms=int((time.perf_counter() - started) * 1000),
+            notes=notes,
+        ),
+    )
