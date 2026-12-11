@@ -1,0 +1,175 @@
+# Plugging RepoRank into Elip
+
+Elip's product already does the hard part: an agent that reads a resume, remembers a
+candidate's preferences and explains every match. RepoRank fills one specific gap -
+a candidate has public work on GitHub, but the agent has no structured view of it and
+no idea which projects matter for *this* role.
+
+There are three integration levels. Pick whichever fits the next sprint.
+
+## 1. REST call (simplest, works today)
+
+Elip's backend calls RepoRank when a candidate adds a GitHub link or when a resume is
+being tailored for a specific job.
+
+```http
+POST /api/rank
+Content-Type: application/json
+
+{
+  "github": "https://github.com/candidate",
+  "jd": "<full job description text Elip already has>"
+}
+```
+
+Response (trimmed):
+
+```json
+{
+  "profile": {"username": "candidate", "public_repos": 24},
+  "requirements": {
+    "role": "software engineer intern",
+    "must_have": ["python", "rag", "llm evals", "agents"],
+    "nice_to_have": ["docker", "recommender systems"]
+  },
+  "projects": [
+    {
+      "rank": 1,
+      "name": "rag-notes",
+      "url": "https://github.com/candidate/rag-notes",
+      "score": 82.4,
+      "breakdown": {"skills": 0.83, "relevance": 0.71, "quality": 0.9, "total": 0.824},
+      "matched": ["python", "rag", "llm evals"],
+      "missing": ["agents"],
+      "reason": "Directly hits 3/4 must-haves (python, rag, llm evals); live demo.",
+      "evidence": ["README: hybrid BM25 + pgvector retrieval", "requirements.txt: pgvector"],
+      "bullets": [
+        "Built a cited RAG app over personal notes with hybrid BM25 + pgvector retrieval.",
+        "Raised retrieval quality to 94% recall@5 on a 200-question internal eval."
+      ],
+      "bullets_are_drafts": true,
+      "needs_readme": false
+    }
+  ],
+  "gaps": ["No project shows 'agents' - add one, or leave it off the resume."],
+  "leave_off": [
+    {"name": "tutorial-follow", "url": "https://github.com/candidate/tutorial-follow",
+     "score": 12.0, "reason": "Below the relevance cutoff: it matches at most one must-have."}
+  ],
+  "skipped": [
+    {"name": "old-app", "url": "https://github.com/candidate/old-app",
+     "reason": "archived by the owner"}
+  ],
+  "meta": {
+    "llm_used": true,
+    "repos_found": 24,
+    "repos_analyzed": 20,
+    "projects_displayed": 12,
+    "cache_hit": false,
+    "elapsed_ms": 7400
+  }
+}
+```
+
+Where Elip can use each field:
+
+| Field | Use in the product |
+|---|---|
+| `projects[].rank` + `bullets` | Order the "projects" section when tailoring a resume; show bullets as drafts the candidate edits |
+| `projects[].reason` | The "why this fit" line the product already promises on every match |
+| `projects[].matched` / `missing` | Concrete evidence and coaching per project |
+| `projects[].evidence` | Show *why* a skill was credited (README line or dependency) |
+| `projects[].needs_readme` | Prompt the candidate to document the project instead of inventing claims |
+| `leave_off[]` | The honest "don't put this on the resume for this role, and here's why" list |
+| `skipped[]` | Auditability: forks, archived/empty repos and cap overflows are never silently dropped |
+| `requirements.must_have` | Sanity-check Elip's own JD parse before ranking resumes |
+
+Latency: ~2-8s cold (network + optional LLM drafting), <1s warm from the response
+cache. The endpoint is read-only and safe to retry (per-IP rate limited).
+
+## 2. MCP tool (the "drop-in agent" story)
+
+Elip already exposes `https://mcp.tryelip.ai/mcp` to Claude/ChatGPT/Cursor. The same
+pattern works in the other direction: register RepoRank as an MCP server and the
+agent can call it mid-conversation.
+
+```json
+{
+  "mcpServers": {
+    "reporank": {
+      "command": "python",
+      "args": ["D:\\elip_ai\\mcp_server.py"]
+    }
+  }
+}
+```
+
+Tools exposed:
+
+- `rank_projects_for_jd(github, jd, top_n)` - ranked projects + reasons + draft bullets + gaps
+- `get_github_projects(github, limit)` - structured project cards
+
+Example agent turn:
+
+> Candidate: "I'm applying to this AI intern role - here's my GitHub: github.com/me"
+>
+> Agent: calls `rank_projects_for_jd("github.com/me", <jd text>)`
+> -> "Your three strongest projects for this role are A, B, C. A covers retrieval and
+> evals; C is your only project showing Docker. I'd leave D off - it doesn't show any
+> of the must-haves. I can rewrite the resume section in that order - want me to?"
+
+No new UI, no new data model, no OAuth: the tool returns plain JSON the agent can
+speak. The server card lives at `/.well-known/mcp/server-card.json`, and `llms.txt`
+describes the service for machine readers - the same conventions Elip uses.
+
+## 3. Library (if they want it in-process)
+
+The ranking core has no web dependency:
+
+```python
+from app.extract import build_cards, enrich_cards_with_llm
+from app.jd import heuristic_requirements, enrich_requirements_with_llm
+from app.rank import rank_projects, global_gaps, leave_off_projects
+
+cards = build_cards(repos)                 # repos already fetched by Elip
+req = heuristic_requirements(jd_text)      # or enrich_requirements_with_llm(...)
+ranked = rank_projects(cards, req)         # deterministic, explainable
+```
+
+Deterministic ranking means Elip's evals can assert on it without paying for tokens.
+
+## Why this is a good fit (mapped to the JD)
+
+- **LLM agents with tools + memory** -> MCP server; the LLM only drafts prose, never decides the ranking.
+- **Retrieval, ranking, personalisation** -> hybrid skill-coverage + TF-IDF ranker, per-project explanations.
+- **Search over a changing corpus** -> GitHub ingestion with TTL + response cache and a canonicalised skill taxonomy. The ranker is lexical TF-IDF, *not* semantic search; do not claim embeddings it does not have.
+- **Evaluate and improve LLM output quality** -> `evals/` with hit@3 plus naive baselines, and bullet validation that rejects ungrounded numbers, attribution conflicts and filler.
+- **Ship backend features to production** -> FastAPI + OpenAPI + Docker + health checks + CI + rate limiting.
+
+## Honesty notes (say these out loud in an interview)
+
+- The eval fixtures are **provisional and tiny**: 3 JDs, 8 projects. A hit@3 of 1.000
+  is 3/3. On this set the hybrid ties TF-IDF-only; both beat stars/recency/random. It
+  is a smoke/regression gate, not proof of real-world accuracy. `evals/labels.json` is
+  the path to independent labels.
+- Bullets are **drafts** generated from untrusted README text. RepoRank rejects
+  unsupported claims and returns no bullets when evidence is thin.
+- The repo **reports** what it skipped and why. Silent truncation was the original bug.
+- **Public data only** (a token only raises the rate limit) and **no embedding model**:
+  text relevance is TF-IDF, so this is not semantic search. If Elip needs semantic
+  retrieval, add an embedding index deliberately rather than relabelling this ranker.
+
+## A 90-second interview demo
+
+1. Open the UI, paste **your** GitHub and the **actual Elip JD**, click Rank.
+2. Point at the score breakdown: "55% skill coverage, 30% relevance, 15% quality -
+   and every project lists the evidence behind each matched skill."
+3. Show the leave-off and skipped panels: "it tells you what to leave off, and every
+   repo it didn't consider has a reason."
+4. Show a project with no bullets: "when evidence is thin it says 'add a README'
+   instead of inventing a claim."
+5. Copy the draft bullets, hit Export .md.
+6. Close with: "the same thing is available as an MCP tool or a REST endpoint, so your
+   agent could add it as a tool and call it the moment a candidate pastes a GitHub link."
+
+Full shot list: [`DEMO.md`](DEMO.md).
