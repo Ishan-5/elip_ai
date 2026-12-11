@@ -110,13 +110,36 @@ Claude Desktop / Cursor config:
 
 Tools:
 
-- `rank_projects_for_jd(github, jd, top_n)` -> ranked projects, reasons, gaps, draft bullets
+- `rank_projects_for_jd(github, jd, top_n, resume_projects?, resume_complete?)` -> ranked projects, reasons, gaps, draft bullets, and optional resume matches
+- `verify_claims(github, claims)` -> `supported` / `not_evidenced` / `contradicted` per claim, with verbatim resume/README/dependency spans
 - `get_github_projects(github, limit)` -> structured project cards
 
 An agent like Elip's could add this as a tool, or call the REST endpoint, the moment a
 candidate pastes a GitHub link - no UI change, no new data model. The server card is
 served at `/.well-known/mcp/server-card.json`, and `llms.txt` describes the service
 for machine readers.
+
+## Resume comparison + claim checks
+
+Resume input is optional; omitting it keeps the ranking behaviour above unchanged.
+Elip parses the resume and passes projects as `{title, bullets, repo?}`:
+
+- matching uses only a repo hint or exact/near-exact title (`&` == `and`;
+  hyphen/underscore/camelCase are equivalent),
+- bullets are never inspected, logged or cached,
+- a no-match is `unmatched` unless a repo hint failed or the caller says the list is
+  complete (`resume_complete: true`), in which case it is `missing`,
+- if several repos fit, the response lists `candidates` and does not guess.
+
+`POST /api/verify-claims` (and the `verify_claims` MCP tool) checks already-parsed
+claims such as `{text, repo?}`. It is deterministic and offline: numbers with units,
+tool/library names from the README, dependency manifests and the fixed skills list.
+It returns `supported`, `not_evidenced` or `contradicted` with verbatim spans.
+`not_evidenced` means **unverified, not false**. Numbers match after normalisation
+(`3.86x` == `3.86×`, `~50%` == `50%`, `2,588` == `2588`); within 5% relative counts
+as supported with a note. A contradiction needs the same metric with a materially
+different number, or an explicit README negation. Claim text never goes to an LLM,
+is never written to disk, and requests carrying resume/claim text bypass the cache.
 
 ## Evals
 
