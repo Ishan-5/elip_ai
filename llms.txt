@@ -1,0 +1,48 @@
+# RepoRank
+
+> Rank a candidate's public GitHub projects against a job description, with reasons, skill gaps and draft resume bullets.
+
+RepoRank is a small, self-hosted service and MCP server. Give it a GitHub profile URL
+or username plus a job description. It reads public repositories through the GitHub
+REST API, turns READMEs and dependency files into evidence-backed project cards,
+parses the JD into must-have and nice-to-have skills, and ranks every usable project
+with an explainable hybrid score. It returns ranked projects, matched and missing
+skills, a plain-language reason per project, draft bullets (or none when evidence is
+too thin), an explicit leave-off list, and a skipped list with reasons.
+
+## For agents
+
+- MCP server: stdio via `python mcp_server.py`; Streamable HTTP via `python mcp_server.py --http`.
+- Tools: `rank_projects_for_jd(github, jd, top_n)` and `get_github_projects(github, limit)`.
+- Server card: `/.well-known/mcp/server-card.json`.
+- REST: `POST /api/rank` with JSON `{"github": "...", "jd": "..."}`. OpenAPI at `/openapi.json`, docs at `/docs`.
+- Health: `GET /api/health`.
+- Response includes `projects[]`, `gaps[]`, `leave_off[]`, `skipped[]` and `meta`.
+
+## What it does not do
+
+It does not write to GitHub, does not post anything, and does not need private data.
+It only reads public repositories: a token raises the GitHub rate limit, it does not
+unlock private code. It never invents metrics: numbers in bullets must appear in the
+README, and bullets are marked as drafts because README text is untrusted input. If a
+project has no verifiable evidence, it returns no bullets and flags `needs_readme`
+instead. Ranking is deterministic; the LLM only drafts prose.
+
+There is no semantic search inside RepoRank: the text component is lexical TF-IDF,
+with no embedding model and no vector index (`meta.embeddings_used` is always false).
+An `embeddings` skill in a project card describes that candidate repo, not the ranker.
+
+## Ranking model
+
+55% must-have skill coverage (canonicalised aliases and implication closure, plus
+`requirements.txt` / `pyproject.toml` / `package.json` evidence),
+30% TF-IDF cosine relevance between project text and the JD,
+15% quality signals (recency, README depth, stars, live demo).
+
+Every usable repo is ranked before the shortlist is chosen. Forks, archived/empty
+repos, profile-README repos and repos beyond the analysis cap are returned in
+`skipped` with the exact reason rather than dropped silently.
+
+## Contact
+
+Built as an internship project for Elip AI (YC W25). Source: this repository.
