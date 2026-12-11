@@ -18,9 +18,11 @@ import json
 import sys
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import ValidationError
 
 from app.github import GithubError
-from app.service import analyze_github, rank_for_jd
+from app.models import Claim, ResumeProject
+from app.service import analyze_github, rank_for_jd, verify_claims_for_profile
 
 mcp = FastMCP("reporank", instructions=(
     "Tools for turning a public GitHub profile into explainable project rankings for a "
@@ -30,7 +32,13 @@ mcp = FastMCP("reporank", instructions=(
 
 
 @mcp.tool()
-async def rank_projects_for_jd(github: str, jd: str, top_n: int = 5) -> str:
+async def rank_projects_for_jd(
+    github: str,
+    jd: str,
+    top_n: int = 5,
+    resume_projects: list[dict] | None = None,
+    resume_complete: bool = False,
+) -> str:
     """Rank a candidate's GitHub projects against a job description.
 
     Returns JSON with: parsed requirements, ranked projects (score 0-100, matched and
@@ -38,14 +46,51 @@ async def rank_projects_for_jd(github: str, jd: str, top_n: int = 5) -> str:
     `leave_off` list with reasons, a `skipped` list with reasons, and global resume gaps.
     Bullets are drafts grounded in README/dependency evidence; some projects may have
     none when evidence is thin. Read-only: it never writes to GitHub.
+
+    `resume_projects` is optional, already parsed by Elip: a list of
+    ``{title, bullets, repo}``. When supplied, each project gets a resume status and
+    ambiguous matches return candidates instead of a guess. Resume text is never
+    logged, cached or written to disk.
     """
     try:
-        result = await rank_for_jd(github, jd)
+        parsed = (
+            [ResumeProject.model_validate(item) for item in resume_projects]
+            if resume_projects
+            else None
+        )
+    except ValidationError:
+        return json.dumps(
+            {"error": "resume_projects failed validation (check title/bullet/repo lengths)."}
+        )
+    try:
+        result = await rank_for_jd(github, jd, parsed, resume_complete)
     except GithubError as exc:
         return json.dumps({"error": str(exc)})
     data = result.model_dump()
     data["projects"] = data["projects"][: max(1, min(top_n, 20))]
     return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def verify_claims(github: str, claims: list[dict]) -> str:
+    """Verify already-parsed resume claims against one GitHub profile.
+
+    Each claim is ``{text, repo?}``. Returns ``supported``, ``not_evidenced`` or
+    ``contradicted`` with verbatim resume/README/dependency spans. "not_evidenced"
+    means unverified, not false. Claim text is personal data: it is never sent to an
+    LLM, logged, cached or written to disk.
+    """
+    try:
+        parsed = [Claim.model_validate(item) for item in claims]
+    except ValidationError:
+        return json.dumps(
+            {"error": "claims failed validation (each needs text <= 1000 chars; max 50)."}
+        )
+    try:
+        result = await verify_claims_for_profile(github, parsed)
+    except GithubError as exc:
+        return json.dumps({"error": str(exc)})
+    return json.dumps(result.model_dump(), ensure_ascii=False, indent=2)
 
 
 @mcp.tool()
