@@ -3,6 +3,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const form = $("#rank-form");
 const githubInput = $("#github");
 const jdInput = $("#jd");
+const resumeInput = $("#resume");
 const runBtn = $("#run");
 const statusEl = $("#status");
 const resultsEl = $("#results");
@@ -297,9 +298,23 @@ function exportMarkdown() {
   URL.revokeObjectURL(a.href);
 }
 
+function parseResumeProjects(text) {
+  // One project per line. "Title | repo-name" optionally pins a repo hint.
+  const projects = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const [title, repo] = line.split("|").map((part) => part.trim());
+    if (!title) continue;
+    projects.push(repo ? { title, repo } : { title });
+  }
+  return projects.length ? projects : null;
+}
+
 async function run() {
   const github = githubInput.value.trim();
   const jd = jdInput.value.trim();
+  const resumeProjects = parseResumeProjects(resumeInput.value);
   if (!github || !jd) {
     setStatus("Add both a GitHub profile and a job description.", "error");
     return;
@@ -311,17 +326,21 @@ async function run() {
   resultsEl.innerHTML = skeleton();
 
   try {
+    const payload = { github, jd };
+    if (resumeProjects) payload.resume_projects = resumeProjects;
     const resp = await fetch("/api/rank", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ github, jd }),
+      body: JSON.stringify(payload),
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || `Request failed (${resp.status})`);
     render(data);
+    const matched = data.resume_matches ? data.resume_matches.filter((m) => m.status === "matched").length : 0;
+    const resumeNote = data.resume_matches ? ` · ${matched}/${data.resume_matches.length} resume projects matched` : "";
     setStatus(
       `Done - ${data.projects.length} projects displayed from ${data.meta.repos_analyzed} analyzed ` +
-        `in ${data.meta.elapsed_ms} ms (${data.meta.llm_used ? "LLM drafting" : "heuristics"}).`,
+        `in ${data.meta.elapsed_ms} ms (${data.meta.llm_used ? "LLM drafting" : "heuristics"})${resumeNote}.`,
       "ok",
     );
   } catch (err) {
