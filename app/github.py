@@ -113,6 +113,7 @@ class Repo:
     readme: str = ""
     readme_path: str = ""
     readme_truncated: bool = False
+    empty: bool = False
     dependency_files: dict[str, str] = field(default_factory=dict)
     dependencies: list[str] = field(default_factory=list)
     languages: dict[str, float] = field(default_factory=dict)
@@ -619,6 +620,11 @@ async def fetch_head_sha(owner: str, repo: str, branch: str) -> str:
         if resp.status_code == 404:
             _cache_set(key, "")
             return ""
+        if resp.status_code == 409:
+            raise GithubError(
+                "Empty repository: GitHub returns 409 on commits for a repo with no files.",
+                "empty_repo",
+            )
         _raise_for_github(resp)
         sha = (resp.json().get("commit") or {}).get("sha") or ""
     except httpx.HTTPError:
@@ -636,11 +642,20 @@ async def attach_evidence(username: str, repos: list[Repo]) -> None:
             readme, path = await fetch_readme(
                 username, repo.name, repo.default_branch
             )
-            deps, languages, sha = await asyncio.gather(
-                fetch_dependency_files(username, repo.name, repo.default_branch),
-                fetch_languages(username, repo.name),
-                fetch_head_sha(username, repo.name, repo.default_branch),
-            )
+            try:
+                deps, languages, sha = await asyncio.gather(
+                    fetch_dependency_files(username, repo.name, repo.default_branch),
+                    fetch_languages(username, repo.name),
+                    fetch_head_sha(username, repo.name, repo.default_branch),
+                )
+            except GithubError as exc:
+                if exc.code != "empty_repo":
+                    raise
+                repo.empty = True
+                repo.readme = readme
+                repo.readme_path = path
+                repo.fetched_at = _now()
+                return
             repo.readme = readme
             repo.readme_path = path
             repo.dependency_files = deps

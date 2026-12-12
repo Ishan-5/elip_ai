@@ -112,7 +112,7 @@ async def analyze_github(github: str) -> tuple[GithubProfile, list[ProjectCard]]
         raise GithubError("No public, non-fork repositories found for this profile.")
     analyzed = repos[: settings.max_analyze]
     await attach_evidence(username, analyzed)
-    cards = build_cards(analyzed)
+    cards = build_cards([r for r in analyzed if not r.empty])
     return _profile_model(profile), cards
 
 
@@ -151,9 +151,10 @@ async def rank_for_jd(
     analyzed = repos[: settings.max_analyze]
     overflow = repos[settings.max_analyze :]
     await attach_evidence(username, analyzed)
-    cards = build_cards(analyzed)
-    if not cards:
-        raise GithubError("Could not build project cards from this profile.")
+    # A repo with no commits returns 409 from the branches endpoint. It is data
+    # ("empty"), not a request failure, so it becomes a skipped entry.
+    empty = [r for r in analyzed if r.empty]
+    cards = build_cards([r for r in analyzed if not r.empty])
 
     req: Requirements = heuristic_requirements(jd)
     notes: list[str] = []
@@ -247,9 +248,17 @@ async def rank_for_jd(
                 name=repo.name,
                 url=repo.url,
                 reason=(
-                    f"beyond the {settings.max_analyze}-repo analysis cap; not scored. "
-                    "Raise MAX_ANALYZE to include it."
+                    f"over_max_analyze: beyond the {settings.max_analyze}-repo analysis "
+                    "cap; not scored. Raise MAX_ANALYZE to include it."
                 ),
+            )
+        )
+    for repo in empty:
+        skipped_models.append(
+            SkippedRepo(
+                name=repo.name,
+                url=repo.url,
+                reason="empty repo (409 on commits)",
             )
         )
 

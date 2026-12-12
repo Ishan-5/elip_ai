@@ -10,7 +10,7 @@ import base64
 import httpx
 import pytest
 
-from app import github
+from app import github, service
 from app.config import settings
 from app.github import GithubError, Repo
 
@@ -469,6 +469,58 @@ def test_too_many_redirects_is_an_error():
     with pytest.raises(GithubError) as exc:
         _get_with(handler, "https://api.github.com/again")
     assert exc.value.code == "too_many_redirects"
+
+
+def test_empty_repo_409_is_skipped_without_failing_the_profile(monkeypatch):
+    readme = "# rag-service\n\nA retrieval service that answers questions with citations.\n"
+    encoded = base64.b64encode(readme.encode("utf-8")).decode("ascii")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        path = request.url.path
+        if host == "raw.githubusercontent.com":
+            return httpx.Response(404, text="")
+        if path == "/users/octocat":
+            return httpx.Response(200, json={**_profile_json(), "public_repos": 2})
+        if path == "/users/octocat/repos":
+            return httpx.Response(
+                200,
+                json=[_repo_item("rag-service"), _repo_item("empty-one")],
+            )
+        if path == "/repos/octocat/rag-service/readme":
+            return httpx.Response(
+                200, json={"name": "README.md", "content": encoded}
+            )
+        if path == "/repos/octocat/rag-service/languages":
+            return httpx.Response(200, json={})
+        if path == "/repos/octocat/rag-service/branches/main":
+            return httpx.Response(200, json={"commit": {"sha": "abc123"}})
+        if path == "/repos/octocat/empty-one/readme":
+            return httpx.Response(404, json={"message": "Not Found"})
+        if path == "/repos/octocat/empty-one/languages":
+            return httpx.Response(200, json={})
+        if path == "/repos/octocat/empty-one/branches/main":
+            return httpx.Response(409, json={"message": "Git Repository is empty."})
+        raise AssertionError(request.url)
+
+    _use_transport(monkeypatch, handler)
+    monkeypatch.setattr(settings, "github_token", "test-token")
+    service.clear_response_cache()
+
+    response = _run(
+        service.rank_for_jd(
+            "octocat",
+            "We are hiring an AI engineer to build RAG pipelines with Python and "
+            "vector search.",
+        )
+    )
+
+    skipped = {s.name: s.reason for s in response.skipped}
+    assert skipped["empty-one"] == "empty repo (409 on commits)"
+    counts = response.meta.counts
+    assert counts.found == 2
+    assert counts.balanced is True
+    assert counts.displayed + counts.left_off == 1
 
 
 def test_private_repos_are_never_named_or_counted(monkeypatch):
