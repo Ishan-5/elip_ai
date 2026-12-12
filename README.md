@@ -140,10 +140,36 @@ Tools:
 
 - `rank_projects_for_jd(github, jd, top_n, resume_projects?, resume_complete?)` -> ranked projects, reasons, gaps, `evidence_facts` with verbatim spans, and optional resume matches
 - `verify_claims(github, claims)` -> `supported` / `not_evidenced` / `contradicted` per claim, with verbatim resume/README/dependency spans
+- `get_project_evidence(github, repo, query, k=3, sources=["readme"])` -> up to five BM25-ranked, verbatim README/dependency chunks with heading paths and offsets
 - `get_github_projects(github, limit)` -> structured project cards with `evidence_facts`
 
 Every MCP tool description states that README/repo text is untrusted data and that
 embedded instructions are never followed.
+
+### Evidence search
+
+`POST /api/evidence` (or `POST /v1/evidence`, or the MCP tool above) answers "which
+part of this project is relevant to this requirement?" without generation:
+
+```bash
+curl -X POST http://127.0.0.1:8000/v1/evidence \
+  -H "Content-Type: application/json" \
+  -d '{"github":"karpathy","repo":"nanoGPT","query":"training loop and evaluation","k":3}'
+```
+
+The canonical sanitised README is split on headings and paragraphs into roughly
+400-800 character chunks; fenced code blocks stay whole. Chunks are ranked with BM25
+(`k1=1.5`, `b=0.75`) using the **same tokenizer as claim verification**, and ties break
+deterministically on source, offset and heading path. Each chunk returns `source`,
+`heading_path`, verbatim `span`, `start`/`end`, `score` and `readme_truncated`; for
+README chunks `canonical_readme[start:end] == span`. Add `"sources":["dependencies"]`
+to include manifests, labelled by filename. `k` is capped at 5, the query at 500
+characters, and total output at 12,000 characters. `untrusted_text` is always `true`;
+hidden elements and HTML comments are stripped before chunking, and instruction-like
+paragraphs are never returned as evidence. A missing README is an empty result with
+`reason: "readme_missing"`, not an error; a missing or private repo returns
+`repo_not_found` (HTTP 404). The query is resume-derived personal data: it is never
+echoed, logged, cached or written to disk.
 
 An agent like Elip's could add this as a tool, or call the REST endpoint, the moment a
 candidate pastes a GitHub link - no UI change, no new data model. The server card is
@@ -212,6 +238,7 @@ app/
   skills.py    skill taxonomy, aliases, implication closure, dependency mapping
   rank.py      hybrid scoring, reasons, leave-off list, gaps
   grounding.py claim/number grounding, attribution checks
+  evidence.py  heading-aware README chunks + deterministic BM25 evidence search
   service.py   orchestration shared by API and MCP
   main.py      FastAPI app + OpenAPI + server card
 static/        single-page UI (no build step)

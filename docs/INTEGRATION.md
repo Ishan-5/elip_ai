@@ -13,7 +13,7 @@ Elip's backend calls RepoRank when a candidate adds a GitHub link or when a resu
 being tailored for a specific job.
 
 ```http
-POST /api/rank
+POST /v1/rank
 Content-Type: application/json
 
 {
@@ -21,6 +21,8 @@ Content-Type: application/json
   "jd": "<full job description text Elip already has>"
 }
 ```
+
+`/api/rank` is a thin alias for the same handler.
 
 Response (trimmed):
 
@@ -144,6 +146,8 @@ agent can call it mid-conversation.
 Tools exposed:
 
 - `rank_projects_for_jd(github, jd, top_n)` - ranked projects + reasons + verbatim evidence facts + gaps
+- `verify_claims(github, claims)` - deterministic supported / not_evidenced / contradicted per claim
+- `get_project_evidence(github, repo, query, k=3, sources=["readme"])` - BM25-ranked verbatim README/dependency chunks for one project
 - `get_github_projects(github, limit)` - structured project cards with evidence facts
 
 Example agent turn:
@@ -158,6 +162,17 @@ Example agent turn:
 No new UI, no new data model, no OAuth: the tool returns plain JSON the agent can
 speak. The server card lives at `/.well-known/mcp/server-card.json`, and `llms.txt`
 describes the service for machine readers - the same conventions Elip uses.
+
+When the agent has a specific requirement in hand ("show me where this project does
+evaluation"), it can call `get_project_evidence` (REST: `POST /v1/evidence`) instead
+of asking for a full profile ranking. The service splits the canonical README into
+heading-aware chunks and ranks them with deterministic BM25. Every chunk is a verbatim
+slice with `source`, `heading_path`, `start`, `end` and `score`, and README offsets
+satisfy `canonical_readme[start:end] == span`. This is the "quote, don't paraphrase"
+path: the agent can drop a chunk into a resume bullet or an interview note without
+inventing wording. The query is resume-derived personal data, so it is never echoed,
+logged, cached or written to disk. If the repo has no README, the response is empty
+with `reason: "readme_missing"` rather than an error.
 
 ## 3. Library (if they want it in-process)
 

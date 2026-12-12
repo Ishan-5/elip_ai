@@ -2,11 +2,22 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+import pytest
 
 from app import main
 from app.github import GithubError
+from app.models import EvidenceChunk, ProjectEvidence
 
 client = TestClient(main.app)
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limit():
+    main._hits.clear()
+    main._day_hits.clear()
+    yield
+    main._hits.clear()
+    main._day_hits.clear()
 
 JD = (
     "We are hiring a backend engineer to build retrieval services with Python, "
@@ -100,3 +111,44 @@ def test_rate_limit_maps_to_429_with_retry_after(monkeypatch):
     assert body["code"] == "github_rate_limited"
     assert body["retry_after"] == 30
     assert body["retryable"] is True
+
+
+def test_evidence_endpoint_is_available_on_v1_and_api(monkeypatch):
+    async def fake_evidence(github, repo, query, k, sources):
+        return ProjectEvidence(
+            repo=repo,
+            url=f"https://github.com/{github}/{repo}",
+            readme_path="README.md",
+            readme_chars=40,
+            chunks=[
+                EvidenceChunk(
+                    source="readme",
+                    heading_path="Demo",
+                    span="retrieval service",
+                    start=2,
+                    end=19,
+                )
+            ],
+        )
+
+    monkeypatch.setattr(main, "get_project_evidence", fake_evidence)
+    payload = {"github": "octocat", "repo": "demo", "query": "retrieval"}
+    for path in ("/v1/evidence", "/api/evidence"):
+        response = client.post(path, json=payload)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["chunks"][0]["span"] == "retrieval service"
+        assert body["untrusted_text"] is True
+
+
+def test_missing_repo_maps_to_404(monkeypatch):
+    async def missing(*args, **kwargs):
+        raise GithubError("Repository not found.", "repo_not_found")
+
+    monkeypatch.setattr(main, "get_project_evidence", missing)
+    response = client.post(
+        "/v1/evidence",
+        json={"github": "octocat", "repo": "gone", "query": "x"},
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == "repo_not_found"

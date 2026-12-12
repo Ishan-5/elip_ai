@@ -532,6 +532,56 @@ def _decode_readme(resp: httpx.Response) -> tuple[str, str]:
     return resp.text, _filename_from_disposition(resp.headers.get("content-disposition", ""))
 
 
+async def fetch_repo_meta(owner: str, repo: str) -> Repo:
+    """Fetch one repo's metadata, including its real default branch.
+
+    A 404 is ``repo_not_found`` (private repos are indistinguishable from missing
+    ones, which is the correct public-only behaviour). No query text is involved,
+    so this result is safe to cache by owner/repo.
+    """
+    owner = validate_owner(owner)
+    repo = validate_repo(repo)
+    key = f"repo-meta:{owner.lower()}/{repo.lower()}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached  # type: ignore[return-value]
+
+    url = f"{API}/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+    try:
+        async with _client() as client:
+            resp = await _get(client, url, headers=_headers())
+    except httpx.HTTPError as exc:
+        raise GithubError(
+            f"Could not reach GitHub: {exc.__class__.__name__}.", "github_unreachable"
+        ) from exc
+    if resp.status_code == 404:
+        raise GithubError(
+            "Repository not found (is it public and spelled correctly?).",
+            "repo_not_found",
+        )
+    _raise_for_github(resp)
+    r = resp.json()
+    meta = Repo(
+        name=r.get("name") or repo,
+        full_name=r.get("full_name") or f"{owner}/{repo}",
+        url=r.get("html_url") or f"https://github.com/{owner}/{repo}",
+        description=r.get("description") or "",
+        homepage=r.get("homepage") or "",
+        language=r.get("language") or "",
+        topics=r.get("topics") or [],
+        stars=r.get("stargazers_count", 0),
+        forks=r.get("forks_count", 0),
+        size_kb=r.get("size", 0),
+        fork=bool(r.get("fork")),
+        archived=bool(r.get("archived")),
+        updated_at=r.get("pushed_at") or r.get("updated_at") or "",
+        default_branch=r.get("default_branch") or "",
+        fetched_at=_now(),
+    )
+    _cache_set(key, meta)
+    return meta
+
+
 async def fetch_readme(owner: str, repo: str, branch: str = "") -> tuple[str, str]:
     """Find the README with the API endpoint, never a hardcoded filename.
 

@@ -155,6 +155,43 @@ class FactSheet(BaseModel):
     metrics: list[str] = Field(default_factory=list)
 
 
+class EvidenceChunk(BaseModel):
+    """A verbatim slice of one canonical source.
+
+    For README chunks, ``readme[start:end] == span``. For dependency chunks,
+    ``source`` is the manifest filename and offsets are into that sanitised file.
+    ``score`` is BM25 relevance to the caller's query; ties break on source,
+    offset and heading path, never on insertion order.
+    """
+
+    source: str
+    heading_path: str = ""
+    span: str
+    start: int
+    end: int
+    score: float = 0.0
+    readme_truncated: bool = False
+
+
+class ProjectEvidence(BaseModel):
+    """Query-ranked evidence chunks for one public repository.
+
+    The query is caller data. It is used only to rank chunks and is never echoed,
+    logged, cached or written to disk.
+    """
+
+    repo: str
+    url: str = ""
+    untrusted_text: bool = True
+    readme_path: str = ""
+    readme_chars: int = 0
+    readme_truncated: bool = False
+    chunks: list[EvidenceChunk] = Field(default_factory=list)
+    reason: str = ""
+    query_truncated: bool = False
+    output_truncated: bool = False
+
+
 class ProjectCard(BaseModel):
     name: str
     url: str

@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import json
 import logging
 import pathlib
 
-from app import service
+from app import evidence, service
 from app.extract import heuristic_card
 from app.github import Profile, Repo
 from app.models import Claim, ResumeProject
@@ -128,3 +129,37 @@ def test_claim_text_never_reaches_logs_or_disk(monkeypatch, caplog):
     assert report.claims[0].text == SENTINEL
     assert SENTINEL not in caplog.text
     assert writes == []
+
+
+def test_evidence_query_never_reaches_logs_cache_disk_or_output(monkeypatch, caplog):
+    async def fake_meta(owner, repo):
+        return _repo()
+
+    async def fake_readme(owner, repo, branch):
+        return README, "README.md"
+
+    async def fake_deps(owner, repo, branch):
+        return {"requirements.txt": "fastapi\n"}
+
+    monkeypatch.setattr(evidence, "fetch_repo_meta", fake_meta)
+    monkeypatch.setattr(evidence, "fetch_readme", fake_readme)
+    monkeypatch.setattr(evidence, "fetch_dependency_files", fake_deps)
+    writes = _guard_disk_writes(monkeypatch)
+    service.clear_response_cache()
+    caplog.set_level(logging.DEBUG)
+
+    result = asyncio.run(
+        evidence.get_project_evidence(
+            "octocat",
+            "demo-service",
+            f"retrieval citations {SENTINEL}",
+            sources=["readme", "dependencies"],
+        )
+    )
+
+    assert result.chunks
+    assert SENTINEL not in caplog.text
+    assert SENTINEL not in json.dumps(result.model_dump())
+    assert writes == []
+    assert service._response_cache == {}
+    assert all(SENTINEL not in key for key in service._response_cache)

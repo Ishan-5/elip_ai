@@ -139,6 +139,19 @@ def _content_words(text: str) -> set[str]:
     }
 
 
+def tokenize(text: str) -> list[str]:
+    """Content tokens shared by claim matching and BM25 evidence ranking.
+
+    Same regex and stopword list as ``_content_words``; order is preserved so a
+    caller can compute term frequencies deterministically.
+    """
+    return [
+        word.lower()
+        for word in _WORD_RE.findall(text or "")
+        if len(word) >= 2 and word.lower() not in _STOP
+    ]
+
+
 def _window_words(text: str, start: int, end: int) -> set[str]:
     tokens = list(_WORD_RE.finditer(text))
     before = [m.group(0) for m in tokens if m.end() <= start][-6:]
