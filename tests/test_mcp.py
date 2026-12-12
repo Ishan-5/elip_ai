@@ -52,6 +52,7 @@ async def _exercise_mcp() -> None:
                     async with ClientSession(read, write) as session:
                         init = await session.initialize()
                         assert init.serverInfo.name == "reporank"
+                        assert init.serverInfo.version == "2.0.0"
 
                         listed = await session.list_tools()
                         tools = {tool.name: tool for tool in listed.tools}

@@ -68,6 +68,10 @@ mcp = FastMCP(
     transport_security=_TRANSPORT_SECURITY,
 )
 
+# FastMCP 1.30 does not expose a version argument; the low-level server reports the
+# SDK version by default. Keep the advertised version aligned with the server card.
+mcp._mcp_server.version = "2.0.0"
+
 _READ_ONLY = ToolAnnotations(
     title="RepoRank (read-only)",
     readOnlyHint=True,
