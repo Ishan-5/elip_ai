@@ -136,15 +136,32 @@ Claude Desktop / Cursor config:
 }
 ```
 
-Tools:
+Tools - three primary, two optional helpers:
 
-- `rank_projects_for_jd(github, jd, top_n, resume_projects?, resume_complete?)` -> ranked projects, reasons, gaps, `evidence_facts` with verbatim spans, and optional resume matches
-- `verify_claims(github, claims)` -> `supported` / `not_evidenced` / `contradicted` per claim, with verbatim resume/README/dependency spans
-- `get_project_evidence(github, repo, query, k=3, sources=["readme"])` -> up to five BM25-ranked, verbatim README/dependency chunks with heading paths and offsets
-- `get_github_projects(github, limit)` -> structured project cards with `evidence_facts`
+- **Primary** `get_github_projects(github, limit)` -> structured project cards with `evidence_facts`
+- **Primary** `get_project_evidence(github, repo, query, k=3, sources=["readme"])` -> up to five BM25-ranked, verbatim README/dependency chunks with heading paths and offsets
+- **Primary** `verify_claims(github, claims)` -> `supported` / `not_evidenced` / `contradicted` per claim, with verbatim resume/README/dependency spans
+- **Optional helper** `rank_projects_for_jd(github, jd, top_n, resume_projects?, resume_complete?)` -> ranked projects, reasons, gaps, `evidence_facts` with verbatim spans, and optional resume matches
+- **Optional helper** `review_resume_project(github, resume_project, jd?)` -> one project's per-bullet verdicts and structured hints
 
-Every MCP tool description states that README/repo text is untrusted data and that
-embedded instructions are never followed.
+The same Streamable HTTP endpoint is mounted at `/mcp` inside the FastAPI app, so one
+deployment URL serves both REST and MCP. Every MCP tool declares `readOnlyHint` and
+`openWorldHint`, and every description states that README/repo text is untrusted data
+and that embedded instructions are never followed.
+
+### Simulated assistant demo
+
+`demo/assistant_sim.py` shows the intended agent loop without any LLM. It lists your
+project cards, drafts a resume bullet with a deliberately wrong number, shows
+`verify_claims` returning `contradicted` with the README quote, then verifies the
+corrected, README-backed bullet:
+
+```bash
+python demo/assistant_sim.py octocat
+```
+
+The web UI has the same check: paste claims into **Check resume claims** and the page
+calls `POST /v1/verify-claims` and renders each verdict with its verbatim spans.
 
 ### Evidence search
 

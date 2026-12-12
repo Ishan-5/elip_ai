@@ -67,6 +67,26 @@
 
     <section id="results" hidden aria-live="polite"></section>
 
+    <section id="claims-panel" class="panel claims">
+      <div class="claims-head">
+        <h2>Check resume claims</h2>
+        <p>
+          One claim per line, optionally <code>claim | repo-name</code>. Each claim is checked
+          against the README and dependency files of the GitHub profile above. Verdicts are
+          <span class="verdict supported">supported</span>,
+          <span class="verdict not_evidenced">not_evidenced</span> (unverified, not false) or
+          <span class="verdict contradicted">contradicted</span>, each with a verbatim source span.
+        </p>
+      </div>
+      <textarea id="claims" rows="4" spellcheck="false"
+                placeholder="Cut p95 latency by 40% | my-service&#10;Built the retrieval pipeline with FastAPI"></textarea>
+      <div class="actions">
+        <button id="verify-claims" type="button" class="ghost">Verify claims</button>
+        <span id="claims-status" class="status" role="status"></span>
+      </div>
+      <div id="claims-results" hidden aria-live="polite"></div>
+    </section>
+
     <section id="how" class="panel how">
       <h2>How the ranking works</h2>
       <div class="grid3">
@@ -87,8 +107,11 @@
         Ranking is deterministic and runs over every usable repo before anything is displayed.
         Repos that are skipped (forks, empty repos, beyond the analysis cap) and repos that
         should stay off the resume are reported explicitly. The <a href="/docs" target="_blank" rel="noopener">API</a>
-        also exposes a <code>rank_projects_for_jd</code> MCP tool, so an agent like Elip's can call the
-        endpoint or add it as a tool when a candidate drops a GitHub link.
+        and the MCP server at <code>/mcp</code> lead with three primary tools -
+        <code>get_github_projects</code>, <code>get_project_evidence</code> and
+        <code>verify_claims</code> - so an agent like Elip's can call them when a candidate drops
+        a GitHub link. <code>rank_projects_for_jd</code> and <code>review_resume_project</code>
+        remain as optional helpers.
       </p>
     </section>
   </main>

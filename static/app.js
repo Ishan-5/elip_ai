@@ -8,6 +8,10 @@ const runBtn = $("#run");
 const statusEl = $("#status");
 const resultsEl = $("#results");
 const exampleBtn = $("#example");
+const claimsInput = $("#claims");
+const verifyBtn = $("#verify-claims");
+const claimsStatus = $("#claims-status");
+const claimsResults = $("#claims-results");
 
 let lastData = null;
 
@@ -365,3 +369,121 @@ exampleBtn.addEventListener("click", () => {
   jdInput.value = EXAMPLE_JD;
   run();
 });
+
+verifyBtn.addEventListener("click", verifyClaims);
+
+// --- claim verification -----------------------------------------------------
+
+function parseClaims(text) {
+  const claims = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const [claim, repo] = line.split("|").map((part) => part.trim());
+    if (!claim) continue;
+    claims.push(repo ? { text: claim, repo } : { text: claim });
+  }
+  return claims;
+}
+
+function claimVerdict(v) {
+  const kind = ["supported", "not_evidenced", "contradicted"].includes(v)
+    ? v
+    : "not_evidenced";
+  return `<span class="verdict ${kind}">${esc(v)}</span>`;
+}
+
+function claimParts(parts) {
+  if (!parts || parts.length < 2) return "";
+  return `<details class="claim-parts">
+      <summary>${parts.length} atomic parts</summary>
+      <ul>${parts
+        .map(
+          (p) => `<li>${claimVerdict(p.verdict)} <span>${esc(p.text)}</span>
+            ${p.reason ? `<div class="mini-reason">${esc(p.reason)}</div>` : ""}</li>`,
+        )
+        .join("")}</ul>
+    </details>`;
+}
+
+function claimSpans(spans) {
+  if (!spans || !spans.length) return "";
+  return `<div class="spans">${spans
+    .map(
+      (s) => `<blockquote>
+        <span class="span-source">${esc(s.source)}</span>
+        <span>${esc(s.text)}</span>
+      </blockquote>`,
+    )
+    .join("")}</div>`;
+}
+
+function renderClaims(data) {
+  const claims = data.claims || [];
+  claimsResults.innerHTML = `
+    <div class="claims-meta">
+      <span>@${esc(data.profile?.username || "")}</span>
+      <span>${claims.length} claim${claims.length === 1 ? "" : "s"}</span>
+      <span>${data.meta?.repos_analyzed ?? 0} repos analyzed</span>
+      <span>deterministic · no LLM</span>
+    </div>
+    ${claims
+      .map(
+        (c) => `<article class="claim ${esc(c.verdict)}">
+          <div class="claim-top">
+            ${claimVerdict(c.verdict)}
+            ${c.repo ? `<span class="claim-repo">${esc(c.repo)}</span>` : ""}
+          </div>
+          <p class="claim-text">${esc(c.text)}</p>
+          ${c.reason ? `<p class="claim-reason">${esc(c.reason)}</p>` : ""}
+          ${c.note ? `<p class="claim-note">${esc(c.note)}</p>` : ""}
+          ${claimSpans(c.evidence_spans)}
+          ${claimParts(c.parts)}
+        </article>`,
+      )
+      .join("")}`;
+  claimsResults.hidden = false;
+}
+
+async function verifyClaims() {
+  const github = githubInput.value.trim();
+  const claims = parseClaims(claimsInput.value);
+  if (!github) {
+    setClaimsStatus("Add a GitHub profile above first.", "error");
+    return;
+  }
+  if (!claims.length) {
+    setClaimsStatus("Add at least one claim, one per line.", "error");
+    return;
+  }
+  verifyBtn.disabled = true;
+  claimsResults.hidden = false;
+  claimsResults.innerHTML = skeleton();
+  setClaimsStatus("Checking claims against README spans...");
+  try {
+    const resp = await fetch("/v1/verify-claims", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ github, claims }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || `Request failed (${resp.status})`);
+    renderClaims(data);
+    const contradicted = (data.claims || []).filter((c) => c.verdict === "contradicted").length;
+    setClaimsStatus(
+      `Done - ${data.claims.length} claims checked${contradicted ? `, ${contradicted} contradicted` : ""} in ${data.meta.elapsed_ms} ms.`,
+      contradicted ? "error" : "ok",
+    );
+  } catch (err) {
+    claimsResults.hidden = true;
+    claimsResults.innerHTML = "";
+    setClaimsStatus(err.message || "Something went wrong.", "error");
+  } finally {
+    verifyBtn.disabled = false;
+  }
+}
+
+function setClaimsStatus(text, kind = "") {
+  claimsStatus.textContent = text;
+  claimsStatus.className = "status " + kind;
+}
