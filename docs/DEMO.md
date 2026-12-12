@@ -25,7 +25,7 @@ uvicorn app.main:app --port 8000
 | 0:50-1:05 | Leave-off + not-considered panels | "It also tells you what to leave off, and every repo it skipped - forks, empty repos, beyond the analysis cap - with the reason. Nothing disappears silently." |
 | 1:05-1:15 | A `needs README` / no-evidence-facts card | "When evidence is thin it refuses to invent a fact and says add a README. Every fact is a verbatim README span." |
 | 1:15-1:25 | Copy facts + Export .md | "Copy the source facts, export the markdown, and write the resume bullet yourself." |
-| 1:25-1:32 | `/docs` tab | "Same thing over REST: POST /api/rank, OpenAPI here." |
+| 1:25-1:32 | `/docs` tab | "Same thing over REST: POST /v1/rank, OpenAPI here." |
 | 1:32-1:40 | README MCP section or `/.well-known/mcp/server-card.json` | "And it ships as an MCP server, so Elip's agent could add it as a tool or call the endpoint the moment a candidate pastes a link." |
 | 1:40-1:45 | Eval table in README | "The eval is honest: 3 JDs, 8 fixture projects. A 1.000 is 3 out of 3, and it ties TF-IDF-only. It's a smoke test, not a claim of accuracy." |
 

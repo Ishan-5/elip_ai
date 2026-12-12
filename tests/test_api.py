@@ -37,7 +37,7 @@ def test_overlong_resume_bullet_is_422_before_github(monkeypatch):
         "jd": JD,
         "resume_projects": [{"title": "Demo", "bullets": ["x" * 501]}],
     }
-    response = client.post("/api/rank", json=payload)
+    response = client.post("/v1/rank", json=payload)
     assert response.status_code == 422
     assert "500" in response.text
 
@@ -49,7 +49,7 @@ def test_overlong_resume_title_is_422_before_github(monkeypatch):
         "jd": JD,
         "resume_projects": [{"title": "x" * 201}],
     }
-    assert client.post("/api/rank", json=payload).status_code == 422
+    assert client.post("/v1/rank", json=payload).status_code == 422
 
 
 def test_too_many_resume_projects_is_422_before_github(monkeypatch):
@@ -59,13 +59,13 @@ def test_too_many_resume_projects_is_422_before_github(monkeypatch):
         "jd": JD,
         "resume_projects": [{"title": f"P{i}"} for i in range(51)],
     }
-    assert client.post("/api/rank", json=payload).status_code == 422
+    assert client.post("/v1/rank", json=payload).status_code == 422
 
 
 def test_overlong_claim_is_422_before_github(monkeypatch):
     monkeypatch.setattr(main, "verify_claims_for_profile", _no_github)
     payload = {"github": "octocat", "claims": [{"text": "x" * 1001}]}
-    response = client.post("/api/verify-claims", json=payload)
+    response = client.post("/v1/verify-claims", json=payload)
     assert response.status_code == 422
     assert "1000" in response.text
 
@@ -73,11 +73,11 @@ def test_overlong_claim_is_422_before_github(monkeypatch):
 def test_too_many_claims_is_422_before_github(monkeypatch):
     monkeypatch.setattr(main, "verify_claims_for_profile", _no_github)
     payload = {"github": "octocat", "claims": [{"text": f"claim {i}"} for i in range(51)]}
-    assert client.post("/api/verify-claims", json=payload).status_code == 422
+    assert client.post("/v1/verify-claims", json=payload).status_code == 422
 
 
 def test_empty_claim_list_is_422():
-    response = client.post("/api/verify-claims", json={"github": "octocat", "claims": []})
+    response = client.post("/v1/verify-claims", json={"github": "octocat", "claims": []})
     assert response.status_code == 422
 
 
@@ -89,7 +89,7 @@ def test_missing_token_maps_to_a_clear_429(monkeypatch):
         )
 
     monkeypatch.setattr(main, "rank_for_jd", missing_token)
-    response = client.post("/api/rank", json={"github": "octocat", "jd": JD})
+    response = client.post("/v1/rank", json={"github": "octocat", "jd": JD})
     assert response.status_code == 429
     body = response.json()
     assert body["code"] == "github_token_required"
@@ -105,7 +105,7 @@ def test_rate_limit_maps_to_429_with_retry_after(monkeypatch):
         )
 
     monkeypatch.setattr(main, "rank_for_jd", rate_limited)
-    response = client.post("/api/rank", json={"github": "octocat", "jd": JD})
+    response = client.post("/v1/rank", json={"github": "octocat", "jd": JD})
     assert response.status_code == 429
     assert response.headers["retry-after"] == "30"
     body = response.json()
@@ -114,7 +114,7 @@ def test_rate_limit_maps_to_429_with_retry_after(monkeypatch):
     assert body["retryable"] is True
 
 
-def test_evidence_endpoint_is_available_on_v1_and_api(monkeypatch):
+def test_evidence_endpoint_is_available_on_v1(monkeypatch):
     async def fake_evidence(github, repo, query, k, sources):
         return ProjectEvidence(
             repo=repo,
@@ -134,12 +134,11 @@ def test_evidence_endpoint_is_available_on_v1_and_api(monkeypatch):
 
     monkeypatch.setattr(main, "get_project_evidence", fake_evidence)
     payload = {"github": "octocat", "repo": "demo", "query": "retrieval"}
-    for path in ("/v1/evidence", "/api/evidence"):
-        response = client.post(path, json=payload)
-        assert response.status_code == 200
-        body = response.json()
-        assert body["chunks"][0]["span"] == "retrieval service"
-        assert body["untrusted_text"] is True
+    response = client.post("/v1/evidence", json=payload)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["chunks"][0]["span"] == "retrieval service"
+    assert body["untrusted_text"] is True
 
 
 def test_missing_repo_maps_to_404(monkeypatch):
@@ -193,3 +192,90 @@ def test_evidence_spans_are_verbatim_over_http(monkeypatch):
     for chunk in chunks:
         assert canonical[chunk["start"] : chunk["end"]] == chunk["span"]
     assert any("\t" in chunk["span"] or "\n" in chunk["span"] for chunk in chunks)
+
+
+def test_legacy_api_alias_routes_are_gone():
+    assert client.get("/api/health").status_code == 404
+    assert client.post("/api/rank", json={"github": "octocat", "jd": JD}).status_code == 404
+    assert client.post("/api/evidence", json={"github": "octocat", "repo": "x", "query": "y"}).status_code == 404
+
+
+def test_projects_endpoint_returns_cards(monkeypatch):
+    from app.models import GithubProfile, ProjectCard
+
+    async def fake_analyze(github):
+        return (
+            GithubProfile(
+                username=github,
+                html_url=f"https://github.com/{github}",
+                public_repos=1,
+            ),
+            [
+                ProjectCard(name="demo", url=f"https://github.com/{github}/demo"),
+                ProjectCard(name="extra", url=f"https://github.com/{github}/extra"),
+            ],
+        )
+
+    monkeypatch.setattr(main, "analyze_github", fake_analyze)
+    response = client.get("/v1/projects", params={"github": "octocat", "limit": 1})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["profile"]["username"] == "octocat"
+    assert [p["name"] for p in body["projects"]] == ["demo"]
+
+
+def test_review_endpoint_returns_one_project_review(monkeypatch):
+    from app.models import ResumeProjectReview
+
+    seen = {}
+
+    async def fake_review(github, project, jd=None):
+        seen["github"] = github
+        seen["title"] = project.title
+        seen["jd"] = jd
+        return ResumeProjectReview(
+            github=github,
+            repo="demo",
+            matched=True,
+            bullets=[],
+            reason="ok",
+        )
+
+    monkeypatch.setattr(main, "review_resume_project", fake_review)
+    response = client.post(
+        "/v1/review",
+        json={
+            "github": "octocat",
+            "resume_project": {"title": "Demo", "bullets": ["Built a retrieval service"]},
+            "jd": "Python and retrieval",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["repo"] == "demo"
+    assert seen == {"github": "octocat", "title": "Demo", "jd": "Python and retrieval"}
+
+
+def test_review_rejects_overlong_bullet_before_github(monkeypatch):
+    monkeypatch.setattr(main, "review_resume_project", _no_github)
+    response = client.post(
+        "/v1/review",
+        json={
+            "github": "octocat",
+            "resume_project": {"title": "Demo", "bullets": ["x" * 501]},
+        },
+    )
+    assert response.status_code == 422
+    assert "500" in response.text
+
+
+def test_review_rejects_overlong_jd(monkeypatch):
+    monkeypatch.setattr(main, "review_resume_project", _no_github)
+    response = client.post(
+        "/v1/review",
+        json={
+            "github": "octocat",
+            "resume_project": {"title": "Demo", "bullets": []},
+            "jd": "x" * 20_001,
+        },
+    )
+    assert response.status_code == 413

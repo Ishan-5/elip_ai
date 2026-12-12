@@ -40,7 +40,7 @@ Open http://127.0.0.1:8000 - paste a profile + JD, or hit **Try an example**.
 
 ```bash
 # same thing through the API
-curl -X POST http://127.0.0.1:8000/api/rank \
+curl -X POST http://127.0.0.1:8000/v1/rank \
   -H "Content-Type: application/json" \
   -d "{\"github\":\"https://github.com/karpathy\",\"jd\":\"Requirements\n- Python\n- FastAPI\n- Docker\"}"
 ```
@@ -148,7 +148,7 @@ embedded instructions are never followed.
 
 ### Evidence search
 
-`POST /api/evidence` (or `POST /v1/evidence`, or the MCP tool above) answers "which
+`POST /v1/evidence` (or the MCP tool above) answers "which
 part of this project is relevant to this requirement?" without generation:
 
 ```bash
@@ -190,7 +190,7 @@ Elip parses the resume and passes projects as `{title, bullets, repo?}`:
   complete (`resume_complete: true`), in which case it is `missing`,
 - if several repos fit, the response lists `candidates` and does not guess.
 
-`POST /api/verify-claims` (and the `verify_claims` MCP tool) checks already-parsed
+`POST /v1/verify-claims` (and the `verify_claims` MCP tool) checks already-parsed
 claims such as `{text, repo?}`. It is deterministic and offline: numbers with units,
 tool/library names from the README, dependency manifests and the fixed skills list.
 It returns `supported`, `not_evidenced` or `contradicted` with verbatim spans.
@@ -256,11 +256,11 @@ The image is **built and run locally**, not just written:
 ```bash
 docker build -t reporank:local .
 docker run --rm -p 8000:8000 --env-file .env reporank:local
-curl http://127.0.0.1:8000/api/health
+curl http://127.0.0.1:8000/v1/health
 ```
 
 Verified on Windows/Docker 29.4.3: the container is 272 MB, runs as the non-root
-`appuser`, passes its health check, and a live `POST /api/rank` against a public profile
+`appuser`, passes its health check, and a live `POST /v1/rank` against a public profile
 returned `29 analyzed = 12 displayed + 17 left off` with `embeddings_used=false`.
 
 Cloud deploy (Render / Railway) still needs your account/credentials:
@@ -269,7 +269,7 @@ Cloud deploy (Render / Railway) still needs your account/credentials:
 2. Render: **New > Web Service > Docker**. Railway: **New Project > Deploy from repo**.
 3. Set env vars: `GITHUB_TOKEN` (recommended), `MAX_REPOS=14`, `MAX_ANALYZE=30`, and
    `TRUST_PROXY=1` behind a proxy.
-4. Health check path: `/api/health`.
+4. Health check path: `/v1/health`.
 
 Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
 

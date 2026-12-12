@@ -14,8 +14,22 @@ from pydantic import BaseModel, Field
 from .config import ROOT, settings
 from .evidence import get_project_evidence
 from .github import TOKENLESS_API_BUDGET, GithubError
-from .models import Claim, ClaimReport, ProjectEvidence, RankResponse, ResumeProject
-from .service import rank_for_jd, verify_claims_for_profile
+from .models import (
+    Claim,
+    ClaimReport,
+    GithubProfile,
+    ProjectCard,
+    ProjectEvidence,
+    RankResponse,
+    ResumeProject,
+    ResumeProjectReview,
+)
+from .service import (
+    analyze_github,
+    rank_for_jd,
+    review_resume_project,
+    verify_claims_for_profile,
+)
 
 
 def _github_status(exc: GithubError) -> int:
@@ -100,6 +114,17 @@ class EvidenceRequest(BaseModel):
     )
 
 
+class ReviewRequest(BaseModel):
+    github: str = Field(..., max_length=200)
+    resume_project: ResumeProject
+    jd: str | None = None
+
+
+class ProjectsResponse(BaseModel):
+    profile: GithubProfile
+    projects: list[ProjectCard]
+
+
 # --- per-IP rate limiting (in-process, good enough for a single demo box) ----
 #
 # Two windows: a short burst limiter (requests/minute) and a daily cap. If the
@@ -139,14 +164,16 @@ def _rate_limited(ip: str) -> tuple[bool, str]:
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if request.method == "POST" and request.url.path in {
-        "/api/rank",
-        "/api/verify-claims",
-        "/api/evidence",
-        "/v1/rank",
-        "/v1/verify-claims",
-        "/v1/evidence",
-    }:
+    if request.url.path == "/v1/projects" or (
+        request.method == "POST"
+        and request.url.path
+        in {
+            "/v1/rank",
+            "/v1/verify-claims",
+            "/v1/evidence",
+            "/v1/review",
+        }
+    ):
         limited, message = _rate_limited(_client_ip(request))
         if limited:
             return UTF8JSONResponse(status_code=429, content={"detail": message})
@@ -154,7 +181,6 @@ async def rate_limit_middleware(request: Request, call_next):
 
 
 @app.get("/v1/health")
-@app.get("/api/health")
 async def health() -> dict:
     return {
         "status": "ok",
@@ -169,7 +195,6 @@ async def health() -> dict:
 
 
 @app.post("/v1/rank", response_model=RankResponse)
-@app.post("/api/rank", response_model=RankResponse)
 async def rank(payload: RankRequest) -> RankResponse:
     if len(payload.jd) > settings.max_jd_chars:
         raise HTTPException(
@@ -188,7 +213,6 @@ async def rank(payload: RankRequest) -> RankResponse:
 
 
 @app.post("/v1/verify-claims", response_model=ClaimReport)
-@app.post("/api/verify-claims", response_model=ClaimReport)
 async def verify_claims(payload: VerifyClaimsRequest) -> ClaimReport:
     try:
         return await verify_claims_for_profile(payload.github, payload.claims)
@@ -197,7 +221,6 @@ async def verify_claims(payload: VerifyClaimsRequest) -> ClaimReport:
 
 
 @app.post("/v1/evidence", response_model=ProjectEvidence)
-@app.post("/api/evidence", response_model=ProjectEvidence)
 async def evidence(payload: EvidenceRequest) -> ProjectEvidence:
     try:
         return await get_project_evidence(
@@ -206,6 +229,35 @@ async def evidence(payload: EvidenceRequest) -> ProjectEvidence:
             payload.query,
             payload.k,
             payload.sources,
+        )
+    except GithubError as exc:
+        return _github_response(exc)
+
+
+@app.get("/v1/projects", response_model=ProjectsResponse)
+async def projects(github: str, limit: int = 20) -> ProjectsResponse:
+    try:
+        profile, cards = await analyze_github(github)
+    except GithubError as exc:
+        return _github_response(exc)
+    return ProjectsResponse(
+        profile=profile,
+        projects=cards[: max(1, min(limit, 40))],
+    )
+
+
+@app.post("/v1/review", response_model=ResumeProjectReview)
+async def review(payload: ReviewRequest) -> ResumeProjectReview:
+    if payload.jd and len(payload.jd) > settings.max_jd_chars:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Job description is too long (max {settings.max_jd_chars:,} chars).",
+        )
+    try:
+        return await review_resume_project(
+            payload.github,
+            payload.resume_project,
+            payload.jd,
         )
     except GithubError as exc:
         return _github_response(exc)

@@ -41,8 +41,8 @@ def main() -> int:
     username = sys.argv[1] if len(sys.argv) > 1 else "karpathy"
     started = time.time()
     with httpx.Client(base_url="http://127.0.0.1:8000", timeout=300) as client:
-        print("health:", client.get("/api/health").json())
-        resp = client.post("/api/rank", json={"github": username, "jd": JD})
+        print("health:", client.get("/v1/health").json())
+        resp = client.post("/v1/rank", json={"github": username, "jd": JD})
         print("status:", resp.status_code, "charset:", resp.headers.get("content-type"))
         resp.raise_for_status()
         data = resp.json()

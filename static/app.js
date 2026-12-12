@@ -330,7 +330,7 @@ async function run() {
   try {
     const payload = { github, jd };
     if (resumeProjects) payload.resume_projects = resumeProjects;
-    const resp = await fetch("/api/rank", {
+    const resp = await fetch("/v1/rank", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

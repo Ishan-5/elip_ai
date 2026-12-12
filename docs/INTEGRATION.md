@@ -22,8 +22,6 @@ Content-Type: application/json
 }
 ```
 
-`/api/rank` is a thin alias for the same handler.
-
 Response (trimmed):
 
 ```json
