@@ -168,10 +168,13 @@ python demo/assistant_sim.py --github karpathy --repo nanochat  # live repo mode
 python demo/assistant_sim.py octocat                           # whole public profile
 ```
 
-`--repo` fetches one repository, finds the first README number that can be
-contradicted when altered and supported when quoted verbatim, shows the wrong draft
-failing, then shows the corrected bullet passing. If the repo has no such number it
-says so and exits instead of inventing one.
+`--repo` fetches one repository, then picks one **complete** README sentence of at most
+140 characters that contains a number. Setup prose, shell commands, headings and
+instruction-like text are skipped, never truncated: a sentence such as nanochat's
+"this will take ~1.5 hours to run" is instruction prose and is rejected. The demo
+alters the number, shows the wrong draft failing, then shows the unchanged,
+README-backed sentence passing. If the repo has no clean metric sentence it says so
+and exits instead of inventing or clipping one.
 
 The web UI has the same check: paste claims into **Check resume claims** and the page
 calls `POST /v1/verify-claims` and renders each verdict with its verbatim spans.
@@ -260,6 +263,16 @@ It calls the three primary tools over REST (`/v1/projects`, `/v1/evidence`,
 `readme[start:end] == span` for at least one returned chunk. Add `--api-key` (or set
 `REPORANK_API_KEY`) when auth is enabled.
 
+To check a whole bullet file against one repo without starting a server:
+
+```bash
+python scripts/verify_file.py --github karpathy --repo nanochat bullets.txt
+```
+
+It reads one bullet per line, verifies in-process with the same code as REST/MCP,
+and prints `verdict`, `fault_type`, `parts` and the verbatim README span per bullet.
+Bullet text is personal data: it is never printed, logged, cached or written to disk.
+
 To try the MCP endpoint by hand, run `npx @modelcontextprotocol/inspector`, choose
 **Streamable HTTP**, and connect to `http://127.0.0.1:8000/mcp`. The stdio transport is
 `python mcp_server.py`. The Inspector walkthrough is in
@@ -303,7 +316,7 @@ app/
 static/        single-page UI (no build step)
 evals/         golden fixtures, baselines, hit@k / nDCG@k gate
 mcp_server.py  MCP tools for Claude/ChatGPT/Cursor-style agents
-scripts/       live checks, audit reproduction, secret scan
+scripts/       live checks, bullet-file verifier, audit reproduction, secret scan
 ```
 
 ## Deploy (Render / Railway)
