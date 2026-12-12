@@ -11,7 +11,7 @@ import json
 import logging
 import pathlib
 
-from app import evidence, service
+from app import evidence, review, service
 from app.extract import heuristic_card
 from app.github import Profile, Repo
 from app.models import Claim, ResumeProject
@@ -163,3 +163,30 @@ def test_evidence_query_never_reaches_logs_cache_disk_or_output(monkeypatch, cap
     assert writes == []
     assert service._response_cache == {}
     assert all(SENTINEL not in key for key in service._response_cache)
+
+
+def test_review_bullets_never_reach_logs_cache_or_disk(monkeypatch, caplog):
+    async def fake_analyze(github):
+        return service._profile_model(_profile()), [heuristic_card(_repo())]
+
+    monkeypatch.setattr(review, "analyze_github", fake_analyze)
+    writes = _guard_disk_writes(monkeypatch)
+    service.clear_response_cache()
+    caplog.set_level(logging.DEBUG)
+
+    result = asyncio.run(
+        review.review_resume_project(
+            "octocat",
+            ResumeProject(
+                title="Demo service",
+                bullets=[f"Built a retrieval service. {SENTINEL}"],
+            ),
+            jd="Python retrieval evaluation",
+        )
+    )
+
+    assert result.matched is True
+    assert result.bullets[0].text.endswith(SENTINEL)
+    assert SENTINEL not in caplog.text
+    assert writes == []
+    assert service._response_cache == {}

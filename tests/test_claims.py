@@ -52,7 +52,7 @@ def test_number_normalisation_for_times_percent_and_commas():
     claim = "Improved accuracy to ~50% and reached 2,588 downloads."
     verdict = verify_claim(claim, project)
     assert verdict.verdict == "supported"
-    assert "within 5%" in verdict.note
+    assert "0.5 percentage points" in verdict.note
     assert_verbatim(verdict, claim, project)
 
 
@@ -174,3 +174,129 @@ def test_every_span_is_a_verbatim_substring_across_verdicts():
     ]
     for claim in claims:
         assert_verbatim(verify_claim(claim, project), claim, project)
+
+
+def test_k_and_m_suffixes_normalise_before_comparison():
+    project = card("Reached 10,000 downloads and served 2,500,000 requests.")
+    claim = "Reached 10k downloads and served 2.5M requests."
+    verdict = verify_claim(claim, project)
+    assert verdict.verdict == "supported"
+    assert verdict.fault_type == "none"
+    assert_verbatim(verdict, claim, project)
+
+
+def test_percentages_use_absolute_half_point_tolerance():
+    project = card("Improved retrieval accuracy to 50%.")
+    close = verify_claim("Improved retrieval accuracy to 50.4%.", project)
+    far = verify_claim("Improved retrieval accuracy to 50.6%.", project)
+    assert close.verdict == "supported"
+    assert "0.5 percentage points" in close.note
+    assert far.verdict == "contradicted"
+    assert far.fault_type == "number_mismatch"
+    assert far.conflict_hint == "README or resume may be newer; check which is current."
+
+
+def test_counts_use_five_percent_relative_tolerance():
+    project = card("Served 2,000 monthly users.")
+    close = verify_claim("Served 2,050 monthly users.", project)
+    far = verify_claim("Served 2,200 monthly users.", project)
+    assert close.verdict == "supported"
+    assert far.verdict == "contradicted"
+    assert far.fault_type == "number_mismatch"
+
+
+def test_different_comparison_baselines_never_contradict_each_other():
+    project = card(
+        "3.86x faster than HF Transformers and 1.70x faster than vLLM FP16."
+    )
+    baseline = verify_claim("3.86x vs HF", project)
+    other = verify_claim("1.70x vs vLLM FP16", project)
+    assert baseline.verdict == "supported"
+    assert other.verdict == "supported"
+    assert "contradict" not in baseline.reason.lower()
+    assert "contradict" not in other.reason.lower()
+
+
+def test_scope_words_are_a_warning_not_an_accusation():
+    project = card("A FastAPI service.")
+    claim = "Led the migration and scaled to 10,000 users."
+    verdict = verify_claim(claim, project)
+    assert verdict.verdict == "not_evidenced"
+    assert verdict.verdict != "contradicted"
+    lowered = [term.lower() for term in verdict.unverified_scope]
+    assert "led" in lowered and "scaled" in lowered
+    assert any("10,000 users" in term for term in lowered)
+
+
+def test_scope_words_supported_by_the_readme_are_not_flagged():
+    project = card("Led the migration to production and scaled to 10,000 users.")
+    claim = "Led the migration and scaled to 10,000 users."
+    verdict = verify_claim(claim, project)
+    assert verdict.verdict == "supported"
+    assert verdict.unverified_scope == []
+
+
+def test_each_scope_word_is_flagged_when_the_readme_lacks_it():
+    project = card("A FastAPI service.")
+    claims = {
+        "led": "Led the migration.",
+        "owned": "Owned the migration.",
+        "architected": "Architected the migration.",
+        "production": "Shipped it to production.",
+        "scaled": "Scaled the service.",
+    }
+    for expected, claim in claims.items():
+        verdict = verify_claim(claim, project)
+        assert verdict.verdict != "contradicted"
+        assert expected in [term.lower() for term in verdict.unverified_scope], claim
+
+
+def test_ten_x_scope_claim_is_a_warning_without_readme_support():
+    project = card("A FastAPI service.")
+    verdict = verify_claim("Made the pipeline 10x faster.", project)
+    assert verdict.verdict != "contradicted"
+    assert any("10x" in term.lower() for term in verdict.unverified_scope)
+
+
+def test_k_suffix_scope_users_match_an_equivalent_readme_count():
+    project = card("Scaled to 10,000 users.")
+    verdict = verify_claim("Scaled to 10k users.", project)
+    assert verdict.verdict == "supported"
+    assert verdict.unverified_scope == []
+
+
+def test_dependency_present_when_only_a_manifest_supports_a_tool():
+    project = card(
+        "A small service.",
+        deps={"requirements.txt": "pgvector==0.2.7\n"},
+        dependencies=["pgvector"],
+    )
+    verdict = verify_claim("Used pgvector for retrieval.", project)
+    assert verdict.verdict == "supported"
+    assert verdict.dependency_present is True
+    assert [span.source for span in verdict.evidence_spans] == ["requirements.txt"]
+
+
+def test_dependency_present_is_false_when_the_readme_also_supports_it():
+    project = card(
+        "Built with FastAPI.",
+        deps={"requirements.txt": "fastapi==0.115.0\n"},
+        dependencies=["fastapi"],
+    )
+    verdict = verify_claim("Built with FastAPI.", project)
+    assert verdict.verdict == "supported"
+    assert verdict.dependency_present is False
+
+
+def test_fault_types_are_stable_and_machine_readable():
+    project = card("This service does not use Redis.")
+    assert verify_claim("Uses Redis.", project).fault_type == "tool_negated"
+
+    project = card("A FastAPI service.")
+    assert verify_claim("Used Kubernetes.", project).fault_type == "unverified_tool"
+    assert verify_claim("Worked on a team.", project).fault_type == "no_extractable_fact"
+    assert verify_claim("Led the team.", project).fault_type == "scope_overclaim"
+    assert (
+        verify_claim("Reduced latency by 25%.", card("")).fault_type
+        == "unverified_number"
+    )

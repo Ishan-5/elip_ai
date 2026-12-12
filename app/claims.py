@@ -6,8 +6,8 @@ Rules baked in here:
   vocabulary built from the README, dependency manifests and the fixed skill
   list. Claim text is user data, never an instruction.
 * numbers are normalised before comparison: ``3.86x`` == ``3.86×``,
-  ``~50%`` == ``50%``, ``2,588`` == ``2588``. A value within 5% relative of the
-  README's value is ``supported`` with a note.
+  ``~50%`` == ``50%``, ``2,588`` == ``2588``, ``10k`` == ``10,000``. Percentages
+  are supported within 0.5 absolute points; other numbers within 5% relative.
 * ``contradicted`` is deliberately narrow: the README must describe the *same
   metric* (at least two shared content words in a six-word window) with a
   materially different number, or explicitly negate the claim. Everything else
@@ -91,11 +91,28 @@ _TOKEN_SUFFIX = r"(?![\w+#-])(?!\.\w)"
 _NUM_RE = re.compile(
     r"(?<![\w+#.\-])"
     r"(?P<raw>\d{1,3}(?:[,_]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?:(?P<mag>[kKmM])(?!\w))?"
     r"(?P<suffix>\s*(?:%|×|x|ms|milliseconds?|s|sec(?:onds?)?|minutes?|hours?|days?|"
-    r"users?|requests?|downloads?|installs?|qps|rps|tokens?|params?|gb|mb|kb|fps))?"
+    r"users?|customers?|requests?|downloads?|installs?|qps|rps|tokens?|params?|gb|mb|kb|fps))?"
     r"(?![\w+#\-]|\.\d)",
     re.I,
 )
+
+_MAGNITUDE = {"k": 1_000, "m": 1_000_000}
+
+# Scope language is a warning, never a factual accusation: a README can omit
+# ownership or production context even when the work happened.
+_SCOPE_WORD_RE = re.compile(
+    r"(?i)(?<![\w-])(led|owned|architected|production|scaled)(?![\w-])"
+)
+_SCOPE_USERS_RE = re.compile(
+    r"(?i)(?<![\w-])(?P<count>\d[\d,.]*)\s*(?P<mag>[kKmM])?\s*"
+    r"(?P<unit>users?|customers?)(?![\w-])"
+)
+_SCOPE_FACTOR_RE = re.compile(
+    r"(?i)(?<![\w-])(?P<count>\d+(?:\.\d+)?)\s*[x×](?![\w-])"
+)
+_CONFLICT_HINT = "README or resume may be newer; check which is current."
 
 
 @dataclass(frozen=True)
@@ -118,6 +135,8 @@ class _FactResult:
     reason: str
     note: str = ""
     evidence: list[ClaimSpan] = field(default_factory=list)
+    fault_type: str = "none"
+    dependency_present: bool = False
 
 
 def _norm_lib(name: str) -> str:
@@ -131,11 +150,17 @@ def _plain_md(text: str) -> str:
     return re.sub(r"[*_`~]+", "", text or "")
 
 
+def _clean_token(word: str) -> str:
+    """Strip sentence punctuation while keeping names like ``node.js`` intact."""
+    return (word or "").strip(".-")
+
+
 def _content_words(text: str) -> set[str]:
     return {
-        word.lower()
+        cleaned
         for word in _WORD_RE.findall(text or "")
-        if len(word) >= 2 and word.lower() not in _STOP
+        for cleaned in [_clean_token(word).lower()]
+        if len(cleaned) >= 2 and cleaned not in _STOP
     }
 
 
@@ -146,16 +171,18 @@ def tokenize(text: str) -> list[str]:
     caller can compute term frequencies deterministically.
     """
     return [
-        word.lower()
+        cleaned
         for word in _WORD_RE.findall(text or "")
-        if len(word) >= 2 and word.lower() not in _STOP
+        for cleaned in [_clean_token(word).lower()]
+        if len(cleaned) >= 2 and cleaned not in _STOP
     ]
 
 
 def _window_words(text: str, start: int, end: int) -> set[str]:
+    """Content words within a six-word window around a number (three a side)."""
     tokens = list(_WORD_RE.finditer(text))
-    before = [m.group(0) for m in tokens if m.end() <= start][-6:]
-    after = [m.group(0) for m in tokens if m.start() >= end][:6]
+    before = [m.group(0) for m in tokens if m.end() <= start][-3:]
+    after = [m.group(0) for m in tokens if m.start() >= end][:3]
     return _content_words(" ".join(before + after))
 
 
@@ -183,6 +210,12 @@ def _number(raw: str) -> float:
     return float((raw or "").replace(",", "").replace("_", ""))
 
 
+def _match_value(match: re.Match[str]) -> float:
+    """Number including k/M magnitude: ``10k`` -> 10000, ``2.5M`` -> 2500000."""
+    magnitude = _MAGNITUDE.get((match.groupdict().get("mag") or "").lower(), 1)
+    return _number(match.group("raw")) * magnitude
+
+
 def _unit(raw: str) -> str:
     key = re.sub(r"\s+", "", (raw or "").lower())
     return _UNIT_ALIASES.get(key, key)
@@ -197,6 +230,13 @@ def _units_compatible(left: str, right: str) -> bool:
 def _within_five_percent(a: float, b: float) -> bool:
     denom = max(abs(a), abs(b), 1e-9)
     return abs(a - b) / denom <= 0.05
+
+
+def _within_tolerance(a: float, b: float, unit: str) -> bool:
+    """Percentages use 0.5 absolute points; everything else 5% relative."""
+    if unit == "%":
+        return abs(a - b) <= 0.5
+    return _within_five_percent(a, b)
 
 
 def _overlaps(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
@@ -223,7 +263,7 @@ def _number_facts(text: str) -> list[_Fact]:
                 span=match.group(0),
                 start=match.start(),
                 end=match.end(),
-                value=_number(match.group("raw")),
+                value=_match_value(match),
                 unit=_unit(match.group("suffix") or ""),
                 words=frozenset(_window_words(text, match.start(), match.end())),
             )
@@ -418,6 +458,53 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _scope_terms(text: str) -> list[str]:
+    """Ownership/scale wording that a README may or may not support."""
+    terms: list[str] = []
+    for match in _SCOPE_WORD_RE.finditer(text or ""):
+        terms.append(match.group(0))
+    for match in _SCOPE_USERS_RE.finditer(text or ""):
+        terms.append(match.group(0).strip())
+    for match in _SCOPE_FACTOR_RE.finditer(text or ""):
+        terms.append(match.group(0).strip())
+    return list(dict.fromkeys(terms))
+
+
+def _scope_value(match: re.Match[str]) -> float:
+    """Scope counts normalise k/M the same way metric numbers do."""
+    magnitude = _MAGNITUDE.get((match.groupdict().get("mag") or "").lower(), 1)
+    return _number(match.group("count")) * magnitude
+
+
+def _scope_supported(term: str, readme: str) -> bool:
+    """True when the README uses the same scope wording (numbers normalised)."""
+    if not readme:
+        return False
+    simple = _SCOPE_WORD_RE.fullmatch(term)
+    if simple:
+        return bool(
+            re.search(
+                r"(?i)(?<![\w-])" + re.escape(simple.group(1)) + r"(?![\w-])",
+                readme,
+            )
+        )
+    users = _SCOPE_USERS_RE.fullmatch(term)
+    if users:
+        claim_value = _scope_value(users)
+        for match in _SCOPE_USERS_RE.finditer(readme):
+            if _within_tolerance(claim_value, _scope_value(match), "users"):
+                return True
+        return False
+    factor = _SCOPE_FACTOR_RE.fullmatch(term)
+    if factor:
+        claim_value = _number(factor.group("count"))
+        for match in _SCOPE_FACTOR_RE.finditer(readme):
+            if _within_tolerance(claim_value, _number(match.group("count")), "x"):
+                return True
+        return False
+    return False
+
+
 def _readme_term_span(fact: _Fact, card: ProjectCard) -> ClaimSpan | None:
     readme = card.readme or ""
     if fact.canonical:
@@ -485,20 +572,14 @@ def _term_verdict(fact: _Fact, card: ProjectCard) -> _FactResult:
                 f"The claim negates {fact.span!r}; absence of positive evidence is "
                 "unverified."
             ),
+            fault_type="unverified_tool",
         )
     if negation:
         return _FactResult(
             verdict="contradicted",
             reason=f"The README explicitly negates the claim about {fact.span!r}.",
             evidence=[negation],
-        )
-
-    dep_span = _dependency_span(fact, card)
-    if dep_span:
-        return _FactResult(
-            verdict="supported",
-            reason=f"{fact.span!r} appears in {dep_span.source}.",
-            evidence=[dep_span],
+            fault_type="tool_negated",
         )
 
     readme_span = _readme_term_span(fact, card)
@@ -509,12 +590,22 @@ def _term_verdict(fact: _Fact, card: ProjectCard) -> _FactResult:
             evidence=[readme_span],
         )
 
+    dep_span = _dependency_span(fact, card)
+    if dep_span:
+        return _FactResult(
+            verdict="supported",
+            reason=f"{fact.span!r} appears in {dep_span.source}.",
+            evidence=[dep_span],
+            dependency_present=True,
+        )
+
     return _FactResult(
         verdict="not_evidenced",
         reason=(
             f"{fact.span!r} is unverified: it does not appear in the README or "
             "dependency files."
         ),
+        fault_type="unverified_tool",
     )
 
 
@@ -532,29 +623,35 @@ def _number_verdict(fact: _Fact, card: ProjectCard) -> _FactResult:
         return _FactResult(
             verdict="not_evidenced",
             reason="No README text is available to verify this number.",
+            fault_type="unverified_number",
         )
 
     source_numbers = list(_NUM_RE.finditer(readme))
     supported: list[tuple[int, int, float, str]] = []
     contradicted: list[tuple[int, int, float, str]] = []
     for match in source_numbers:
-        source_value = _number(match.group("raw"))
+        source_value = _match_value(match)
         source_unit = _unit(match.group("suffix") or "")
         if not _units_compatible(fact.unit, source_unit):
             continue
         shared = fact.words & _window_words(readme, match.start(), match.end())
-        if _within_five_percent(fact.value, source_value):
+        tolerance_unit = fact.unit or source_unit
+        if _within_tolerance(fact.value, source_value, tolerance_unit):
             unique = (
                 sum(
                     1
                     for other in source_numbers
-                    if _number(other.group("raw")) == source_value
+                    if _within_tolerance(_match_value(other), source_value, source_unit)
                     and _units_compatible(source_unit, _unit(other.group("suffix") or ""))
                 )
                 == 1
             )
+            # Support needs some metric context: >=1 shared content word, or a
+            # unique number when the claim gives no context words at all.
             if shared or (not fact.words and unique):
                 supported.append((match.start(), match.end(), source_value, source_unit))
+        # Contradiction is narrower: same metric means >=2 shared content words in
+        # the 6-word window, so "3.86x vs HF" does not contradict "1.70x vs vLLM".
         elif len(shared) >= 2:
             contradicted.append((match.start(), match.end(), source_value, source_unit))
 
@@ -563,7 +660,15 @@ def _number_verdict(fact: _Fact, card: ProjectCard) -> _FactResult:
         span = ClaimSpan(source="readme", text=_sentence_at(readme, start, end))
         note = ""
         if source_value != fact.value:
-            note = f"within 5% of the README value ({_fmt_value(source_value, source_unit)})."
+            tolerance = (
+                "within 0.5 percentage points of"
+                if (fact.unit or source_unit) == "%"
+                else "within 5% of"
+            )
+            note = (
+                f"{tolerance} the README value "
+                f"({_fmt_value(source_value, source_unit)})."
+            )
         return _FactResult(
             verdict="supported",
             reason=f"The README has the same metric with {_fmt_value(source_value, source_unit)}.",
@@ -582,6 +687,7 @@ def _number_verdict(fact: _Fact, card: ProjectCard) -> _FactResult:
                 f"{_fmt_value(fact.value, fact.unit)})."
             ),
             evidence=[span],
+            fault_type="number_mismatch",
         )
 
     return _FactResult(
@@ -590,6 +696,7 @@ def _number_verdict(fact: _Fact, card: ProjectCard) -> _FactResult:
             f"No README sentence has the same metric ({fact.span!r}); "
             "the number is unverified."
         ),
+        fault_type="unverified_number",
     )
 
 
@@ -602,6 +709,9 @@ def _verify_fact(fact: _Fact, card: ProjectCard) -> _FactResult:
 def verify_claim(text: str, card: ProjectCard) -> ClaimVerdict:
     """Verify one claim against one project card. Deterministic and offline."""
     claim_span = ClaimSpan(source="claim", text=text)
+    unverified_scope = [
+        term for term in _scope_terms(text) if not _scope_supported(term, card.readme or "")
+    ]
     facts = extract_facts(text, card)
     if not facts:
         return ClaimVerdict(
@@ -609,21 +719,28 @@ def verify_claim(text: str, card: ProjectCard) -> ClaimVerdict:
             verdict="not_evidenced",
             reason="No number or tool/library fact could be extracted; unverified.",
             claim_span=claim_span,
+            fault_type="scope_overclaim" if unverified_scope else "no_extractable_fact",
+            unverified_scope=unverified_scope,
         )
 
     results = [_verify_fact(fact, card) for fact in facts]
     contradictions = [result for result in results if result.verdict == "contradicted"]
     if contradictions:
+        result = contradictions[0]
         return ClaimVerdict(
             text=text,
             verdict="contradicted",
-            reason=contradictions[0].reason,
+            reason=result.reason,
             claim_span=claim_span,
-            evidence_spans=contradictions[0].evidence,
+            evidence_spans=result.evidence,
+            fault_type=result.fault_type,
+            conflict_hint=_CONFLICT_HINT,
+            unverified_scope=unverified_scope,
         )
 
     supported = [result for result in results if result.verdict == "supported"]
     unverified = [result for result in results if result.verdict == "not_evidenced"]
+    dependency_present = any(result.dependency_present for result in supported)
     if unverified:
         reason = (
             f"{len(supported)} extracted fact(s) supported; "
@@ -637,6 +754,9 @@ def verify_claim(text: str, card: ProjectCard) -> ClaimVerdict:
             evidence_spans=[
                 span for result in supported for span in result.evidence
             ],
+            fault_type=unverified[0].fault_type,
+            unverified_scope=unverified_scope,
+            dependency_present=dependency_present,
         )
 
     note = " ".join(result.note for result in supported if result.note).strip()
@@ -647,4 +767,7 @@ def verify_claim(text: str, card: ProjectCard) -> ClaimVerdict:
         claim_span=claim_span,
         evidence_spans=[span for result in supported for span in result.evidence],
         note=note,
+        fault_type="scope_overclaim" if unverified_scope else "none",
+        unverified_scope=unverified_scope,
+        dependency_present=dependency_present,
     )

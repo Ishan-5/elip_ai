@@ -41,6 +41,7 @@ from .models import (
     Requirements,
     ResumeMatch,
     ResumeProject,
+    ResumeProjectReview,
     ResumeSummary,
     SkippedRepo,
 )
@@ -197,6 +198,9 @@ async def rank_for_jd(
         }
         resume_summary = ResumeSummary(
             matched=sorted(matched_repos),
+            matched_titles=[
+                match.title for match in resume_matches if match.status == "matched"
+            ],
             missing_resume_projects=[
                 match.title for match in resume_matches if match.status == "missing"
             ],
@@ -236,6 +240,14 @@ async def rank_for_jd(
                 project.resume_status = "missing"
             else:
                 project.resume_status = "unmatched"
+        if project.resume_status == "matched":
+            project.suggested_action = (
+                "rewrite"
+                if card and (card.needs_readme or not card.evidence_facts)
+                else "keep"
+            )
+        else:
+            project.suggested_action = "add" if project.evidence_facts else "rewrite"
 
     # Repos beyond the analysis cap and repos GitHub told us to skip both go in
     # one honest "not considered" bucket.
@@ -365,6 +377,21 @@ def _resolve_claim_card(
     if len(supported) + len(contradicted) > 1:
         return None, "The claim fits more than one repo; add a repo hint."
     return None, "No analyzed repo has evidence for this claim; add a repo hint."
+
+
+async def review_resume_project(
+    github: str,
+    resume_project: ResumeProject,
+    jd: str | None = None,
+) -> ResumeProjectReview:
+    """Review one parsed resume project against its matched public repo.
+
+    The implementation lives in ``app.review``; the import is local so the two
+    orchestration modules never import each other at module load time.
+    """
+    from .review import review_resume_project as _review
+
+    return await _review(github, resume_project, jd)
 
 
 async def verify_claims_for_profile(github: str, claims: list[Claim]) -> ClaimReport:

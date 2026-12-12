@@ -19,6 +19,7 @@ class ResumeProject(BaseModel):
 
 
 ResumeStatus = Literal["matched", "missing", "ambiguous", "unmatched"]
+SuggestedAction = Literal["add", "keep", "rewrite", "leave_off"]
 
 
 class ResumeSummary(BaseModel):
@@ -29,6 +30,7 @@ class ResumeSummary(BaseModel):
     """
 
     matched: list[str] = Field(default_factory=list)
+    matched_titles: list[str] = Field(default_factory=list)
     missing_from_resume: list[str] = Field(default_factory=list)
     missing_resume_projects: list[str] = Field(default_factory=list)
     ambiguous: list[str] = Field(default_factory=list)
@@ -88,6 +90,9 @@ class ClaimVerdict(BaseModel):
     evidence_spans: list[ClaimSpan] = Field(default_factory=list)
     note: str = ""
     fault_type: str = "none"
+    conflict_hint: str = ""
+    unverified_scope: list[str] = Field(default_factory=list)
+    dependency_present: bool = False
 
 
 class ClaimMeta(BaseModel):
@@ -101,6 +106,59 @@ class ClaimReport(BaseModel):
     profile: GithubProfile
     claims: list[ClaimVerdict]
     meta: ClaimMeta
+
+
+class UnusedFact(BaseModel):
+    """A README/dependency fact the supplied bullets do not mention.
+
+    `span` is verbatim. For README facts ``readme[start:end] == span``. For a
+    manifest fact the span is the manifest line and offsets are 0 because the
+    manifest is not the canonical README.
+    """
+
+    kind: Literal["metric", "tool"] = "metric"
+    text: str
+    source: str = "readme"
+    span: str = ""
+    start: int = 0
+    end: int = 0
+    jd_overlap: int = 0
+
+
+RewriteAction = Literal["add_metric", "soften_or_remove", "fix_number", "add_tool"]
+
+
+class RewriteHint(BaseModel):
+    """A structured directive. It never contains rewritten resume wording."""
+
+    action: RewriteAction
+    detail: str
+    bullet_index: int | None = None
+    evidence_spans: list[ClaimSpan] = Field(default_factory=list)
+
+
+class ResumeProjectReview(BaseModel):
+    """Per-bullet verification for one resume project against one public repo.
+
+    `rewrite_hints` are actions plus evidence, not generated prose. Scope words
+    (led, owned, production, 10x, N users) are warnings: they never turn a
+    supported claim into an accusation.
+    """
+
+    github: str
+    repo: str = ""
+    repo_url: str = ""
+    matched: bool = False
+    match_reason: str = ""
+    candidates: list[str] = Field(default_factory=list)
+    bullets: list[ClaimVerdict] = Field(default_factory=list)
+    unused_strong_facts: list[UnusedFact] = Field(default_factory=list)
+    unsupported_claims: list[str] = Field(default_factory=list)
+    contradicted_claims: list[str] = Field(default_factory=list)
+    rewrite_hints: list[RewriteHint] = Field(default_factory=list)
+    jd_used: bool = False
+    untrusted_text: bool = True
+    reason: str = ""
 
 
 class Requirements(BaseModel):
@@ -251,6 +309,7 @@ class RankedProject(BaseModel):
     # Reverse view: is this repo in the supplied resume projects? None means no
     # resume was supplied. "missing" only when the caller says the list is complete.
     resume_status: ResumeStatus | None = None
+    suggested_action: SuggestedAction | None = None
 
 
 class SkippedRepo(BaseModel):
@@ -266,6 +325,7 @@ class LeaveOffProject(BaseModel):
     score: float = 0
     reason: str
     needs_readme: bool = False
+    suggested_action: SuggestedAction = "leave_off"
 
 
 class RankCounts(BaseModel):
