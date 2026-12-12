@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from app import service
+from app.config import settings
 from app.extract import heuristic_card
 from app.github import GithubError, Profile, Repo, Skipped, parse_username
 from app.jd import heuristic_requirements
@@ -258,6 +259,59 @@ def test_every_returned_repo_lands_in_exactly_one_bucket(monkeypatch):
     )
     assert sorted(buckets) == ["forked", "rag-service", "scratch"]
     assert len(buckets) == len(set(buckets))
+
+
+def test_repos_past_max_analyze_are_skipped_and_counts_stay_balanced(monkeypatch):
+    profile = Profile(
+        username="octocat-cap",
+        name="Octo Cat",
+        bio="",
+        avatar_url="",
+        public_repos=4,
+        followers=0,
+        html_url="https://github.com/octocat-cap",
+        repos_returned=4,
+    )
+    repos = [
+        Repo(
+            name=f"project-{i}",
+            full_name=f"octocat-cap/project-{i}",
+            url=f"https://github.com/octocat-cap/project-{i}",
+            readme="# project\n\nA retrieval service with citations.\n",
+            language="Python",
+        )
+        for i in range(4)
+    ]
+
+    async def fake_fetch(username):
+        return profile, list(repos), []
+
+    async def fake_attach(username, batch):
+        return None
+
+    monkeypatch.setattr(settings, "max_analyze", 2)
+    monkeypatch.setattr(service, "fetch_profile_bundle", fake_fetch)
+    monkeypatch.setattr(service, "attach_evidence", fake_attach)
+    service.clear_response_cache()
+
+    jd = (
+        "We are hiring an AI engineer to build RAG pipelines with Python, "
+        "embeddings and vector search."
+    )
+    response = asyncio.run(service.rank_for_jd("octocat-cap", jd))
+
+    overflow = [s for s in response.skipped if s.code == "over_max_analyze"]
+    assert [s.name for s in overflow] == ["project-2", "project-3"]
+    found_names = (
+        [p.name for p in response.projects]
+        + [p.name for p in response.leave_off]
+        + [s.name for s in response.skipped]
+    )
+    assert sorted(found_names) == [f"project-{i}" for i in range(4)]
+    counts = response.meta.counts
+    assert counts.found == 4
+    assert counts.balanced is True
+    assert counts.found == counts.displayed + counts.left_off + counts.skipped
 
 
 def test_heuristic_card_reads_dependency_evidence():

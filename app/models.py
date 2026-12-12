@@ -220,6 +220,7 @@ class SkippedRepo(BaseModel):
     name: str
     url: str = ""
     reason: str
+    code: str = ""
 
 
 class LeaveOffProject(BaseModel):

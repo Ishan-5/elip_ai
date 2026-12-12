@@ -248,9 +248,10 @@ async def rank_for_jd(
                 name=repo.name,
                 url=repo.url,
                 reason=(
-                    f"over_max_analyze: beyond the {settings.max_analyze}-repo analysis "
-                    "cap; not scored. Raise MAX_ANALYZE to include it."
+                    f"beyond the {settings.max_analyze}-repo analysis cap; not scored. "
+                    "Raise MAX_ANALYZE to include it."
                 ),
+                code="over_max_analyze",
             )
         )
     for repo in empty:
@@ -259,6 +260,7 @@ async def rank_for_jd(
                 name=repo.name,
                 url=repo.url,
                 reason="empty repo (409 on commits)",
+                code="empty_repo",
             )
         )
 
