@@ -80,7 +80,7 @@ Python
 def test_hyphenated_repo_names_surface_skills():
     assert "llm evals" in extract_skills("agent-eval", strict=False)
     assert "llm" in extract_skills("llm-router", strict=False)
-    assert "rag" in extract_skills("rag-stress-tester", strict=False)
+    assert "rag" in extract_skills("rag-eval-harness", strict=False)
 
 
 def test_embeddings_requires_retrieval_context():
@@ -147,12 +147,18 @@ def test_ranking_prefers_matching_projects():
         )
         for p in PROFILES
     ]
+    # Every JD must put one of its expected projects first, including the
+    # frontend and backend JDs: the ranker is not ML-only.
+    for jd in JDS:
+        ranked = rank_projects(cards, heuristic_requirements(jd["text"]))
+        names = [p.name for p in ranked]
+        assert names[0] in jd["expected"], (jd["id"], names[:3])
+        assert all(p.rank == i + 1 for i, p in enumerate(ranked))
+        assert all(0 <= p.score <= 100 for p in ranked)
+
     ai_jd = next(j for j in JDS if j["id"] == "ai-intern")
     ranked = rank_projects(cards, heuristic_requirements(ai_jd["text"]))
     names = [p.name for p in ranked]
-    assert names[0] in ai_jd["expected"]
-    assert all(p.rank == i + 1 for i, p in enumerate(ranked))
-    assert all(0 <= p.score <= 100 for p in ranked)
     assert ranked[0].breakdown.skills > 0.5
     assert "todo-cli" in names[-2:]
 
@@ -317,9 +323,9 @@ def test_repos_past_max_analyze_are_skipped_and_counts_stay_balanced(monkeypatch
 def test_heuristic_card_reads_dependency_evidence():
     """README never says 'embeddings'; requirements.txt does."""
     repo = Repo(
-        name="rag-stress-tester",
-        full_name="me/rag-stress-tester",
-        url="https://github.com/me/rag-stress-tester",
+        name="rag-eval-harness",
+        full_name="me/rag-eval-harness",
+        url="https://github.com/me/rag-eval-harness",
         readme="# RAG stress tester\n\nCompares 13 retrieval pipeline configurations on SQuAD.\n",
         dependency_files={
             "requirements.txt": "sentence-transformers\nchromadb\npydantic\npytest\n"

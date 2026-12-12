@@ -293,6 +293,46 @@ DEPENDENCY_SKILLS: dict[str, list[str]] = {
     "tailwindcss": ["tailwind css", "css"],
     "express": ["express", "javascript", "node.js"],
     "zod": ["typescript", "structured outputs"],
+    # java / maven / gradle
+    "spring-boot-starter-web": ["spring boot", "java", "rest api"],
+    "spring-boot-starter-webflux": ["spring boot", "java", "rest api"],
+    "spring-boot-starter-data-jpa": ["spring boot", "java", "sql"],
+    "spring-boot-starter-jdbc": ["spring boot", "java", "sql"],
+    "spring-boot-starter-test": ["spring boot", "java", "testing"],
+    "spring-boot-starter": ["spring boot", "java"],
+    "spring-boot": ["spring boot", "java"],
+    "postgresql": ["postgresql", "sql"],
+    "mysql-connector-java": ["mysql", "sql"],
+    "hibernate-core": ["sql", "java"],
+    "junit-jupiter": ["testing", "java"],
+    "junit-jupiter-api": ["testing", "java"],
+    "junit": ["testing", "java"],
+    "mockito-core": ["testing", "java"],
+    "lombok": ["java"],
+    "jackson-databind": ["java", "rest api"],
+    # go
+    "gin": ["go", "rest api"],
+    "echo": ["go", "rest api"],
+    "fiber": ["go", "rest api"],
+    "chi": ["go", "rest api"],
+    "cobra": ["go"],
+    "viper": ["go"],
+    "gorm": ["go", "sql"],
+    "pgx": ["go", "postgresql", "sql"],
+    "testify": ["go", "testing"],
+    "zap": ["go"],
+    # rust
+    "axum": ["rust", "rest api"],
+    "actix-web": ["rust", "rest api"],
+    "tokio": ["rust"],
+    "serde": ["rust"],
+    "serde-json": ["rust"],
+    "diesel": ["rust", "sql"],
+    "clap": ["rust"],
+    "reqwest": ["rust", "rest api"],
+    "tracing": ["rust"],
+    "anyhow": ["rust"],
+    "thiserror": ["rust"],
 }
 
 # Build a fast alias -> canonical lookup.
@@ -363,7 +403,7 @@ _HYPOTHETICAL = re.compile(
 
 
 def _split_name_words(text: str) -> str:
-    """Repos put skills in names: agent-eval, llm-router, rag-stress-tester."""
+    """Repos put skills in names: agent-eval, llm-router, rag-eval-harness."""
     return re.sub(r"[-_/]+", " ", text or "")
 
 
@@ -578,27 +618,141 @@ def _package_json_names(text: str) -> list[str]:
     return names
 
 
+def _pom_names(text: str) -> list[str]:
+    """Maven artifactIds. Group ids add nothing skill-wise, so they are ignored."""
+    return [
+        _norm_pkg(match.group(1))
+        for match in re.finditer(r"<artifactId>\s*([^<]+?)\s*</artifactId>", text or "")
+    ]
+
+
+def _gradle_names(text: str) -> list[str]:
+    """Gradle dependency coordinates such as ``group:artifact:version``."""
+    names: list[str] = []
+    pattern = re.compile(
+        r"(?:implementation|api|compileOnly|runtimeOnly|testImplementation|"
+        r"testRuntimeOnly|kapt|annotationProcessor)\s*(?:\(\s*)?['\"]([^'\"]+)['\"]"
+    )
+    for match in pattern.finditer(text or ""):
+        parts = [part.strip() for part in match.group(1).split(":") if part.strip()]
+        if parts:
+            names.append(_norm_pkg(parts[1] if len(parts) >= 2 else parts[0]))
+    return names
+
+
+def _cargo_names(text: str) -> list[str]:
+    """Dependency names from Cargo.toml without requiring Python 3.11's tomllib."""
+    names: list[str] = []
+    in_dependency_table = False
+    crate_table = False
+    for raw in (text or "").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("["):
+            table = line.strip("[]").strip().lower()
+            suffix = re.search(
+                r"(?:^|[.-])dependencies(?:\.([A-Za-z0-9_-]+))?$", table
+            )
+            in_dependency_table = suffix is not None
+            crate_table = bool(in_dependency_table and suffix.group(1))
+            if crate_table:
+                # [dependencies.serde] names the crate in the table header.
+                names.append(_norm_pkg(suffix.group(1)))
+            continue
+        if not in_dependency_table or crate_table:
+            continue
+        dep = re.match(r"^([A-Za-z0-9_-]+)\s*=", line)
+        if dep:
+            names.append(_norm_pkg(dep.group(1)))
+    return names
+
+
+def _go_module_name(path: str) -> str:
+    """Last path segment, skipping a semantic-import version like ``/v5``."""
+    segments = [segment for segment in (path or "").split("/") if segment]
+    if not segments:
+        return ""
+    name = segments[-1]
+    if re.fullmatch(r"v\d+", name) and len(segments) >= 2:
+        name = segments[-2]
+    return _norm_pkg(name)
+
+
+def _go_names(text: str) -> list[str]:
+    """Module paths from ``require`` lines and ``require ( ... )`` blocks."""
+    names: list[str] = []
+    in_block = False
+    for raw in (text or "").splitlines():
+        line = raw.split("//", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("require ("):
+            in_block = True
+            continue
+        if in_block and line == ")":
+            in_block = False
+            continue
+        if in_block:
+            parts = line.split()
+        elif line.startswith("require "):
+            parts = line[len("require ") :].split()
+        else:
+            continue
+        if not parts or parts[0] in {"(", ")", "go", "toolchain"}:
+            continue
+        name = _go_module_name(parts[0])
+        if name:
+            names.append(name)
+    return names
+
+
+_LANG_BY_MANIFEST = {
+    "pom.xml": "java",
+    "build.gradle": "java",
+    "go.mod": "go",
+    "Cargo.toml": "rust",
+}
+
+
+def _manifest_names(path: str, text: str) -> list[str]:
+    name = path.rsplit("/", 1)[-1]
+    if name == "requirements.txt":
+        return _requirements_names(text)
+    if name == "pyproject.toml":
+        return _pyproject_names(text)
+    if name == "package.json":
+        return _package_json_names(text)
+    if name == "pom.xml":
+        return _pom_names(text)
+    if name == "build.gradle":
+        return _gradle_names(text)
+    if name == "go.mod":
+        return _go_names(text)
+    if name == "Cargo.toml":
+        return _cargo_names(text)
+    return _requirements_names(text)
+
+
 def dependency_skills(files: dict[str, str]) -> tuple[list[str], list[str], list[str]]:
     """Parse dependency manifests into (libraries, canonical skills, evidence lines).
 
-    ``files`` maps a manifest path (requirements.txt, pyproject.toml, package.json)
-    to its text. Returns only canonical skills that the dependency map recognises,
-    plus human-readable evidence such as ``"embeddings <- sentence-transformers
-    (requirements.txt)"``.
+    Supports ``requirements.txt``, ``pyproject.toml``, ``package.json``,
+    ``pom.xml``, ``build.gradle``, ``go.mod`` and ``Cargo.toml``. Returns only
+    canonical skills that the dependency map recognises, plus human-readable
+    evidence such as ``"embeddings <- sentence-transformers (requirements.txt)"``.
+    Unknown ecosystems fall back to requirements-style line parsing.
     """
     libraries: list[str] = []
     skills: set[str] = set()
     evidence: list[str] = []
     seen: set[str] = set()
     for path, text in (files or {}).items():
-        if path.endswith("requirements.txt"):
-            names = _requirements_names(text)
-        elif path.endswith("pyproject.toml"):
-            names = _pyproject_names(text)
-        elif path.endswith("package.json"):
-            names = _package_json_names(text)
-        else:
-            names = _requirements_names(text)
+        names = _manifest_names(path, text)
+        lang = _LANG_BY_MANIFEST.get(path.rsplit("/", 1)[-1])
+        if lang:
+            skills.add(lang)
+            evidence.append(f"{lang} <- {path}")
         for name in names:
             if not name or name in seen:
                 continue

@@ -246,8 +246,15 @@ async def rank_for_jd(
                 if card and (card.needs_readme or not card.evidence_facts)
                 else "keep"
             )
+        elif project.resume_status == "missing":
+            # Only a complete resume list proves a repo is actually missing.
+            project.suggested_action = "add"
         else:
-            project.suggested_action = "add" if project.evidence_facts else "rewrite"
+            # An incomplete list cannot distinguish "missing" from "not listed";
+            # ask the user to add it or check the resume rather than asserting.
+            project.suggested_action = (
+                "add_or_check" if project.evidence_facts else "rewrite"
+            )
 
     # Repos beyond the analysis cap and repos GitHub told us to skip both go in
     # one honest "not considered" bucket.

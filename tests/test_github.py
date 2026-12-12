@@ -165,6 +165,7 @@ def test_dependency_files_use_the_default_branch(monkeypatch):
     files = _run(github.fetch_dependency_files("octocat", "demo", "trunk"))
     assert files == {"requirements.txt": "fastapi\nhttpx\n"}
     assert all("/trunk/" in path for path in seen), seen
+    assert {path.split("/trunk/", 1)[1] for path in seen} == set(github.DEPENDENCY_PATHS)
 
 
 def test_languages_are_percentages_with_other_bucket(monkeypatch):

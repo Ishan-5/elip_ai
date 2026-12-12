@@ -106,17 +106,61 @@ def test_review_returns_per_bullet_verdicts_and_structured_hints():
             assert README[fact.start : fact.end] == fact.span
 
     actions = {hint.action for hint in result.rewrite_hints}
-    assert {"fix_number", "add_tool", "add_metric", "soften_or_remove"} <= actions
+    assert {"fix_number", "add_metric", "soften_or_remove"} <= actions
+    # The only unverified tool is Kubernetes; neither unused tool (fastapi,
+    # pgvector) is relevant to it, so no add_tool hint is emitted.
+    assert "add_tool" not in actions
     assert all(
         action in {"add_metric", "soften_or_remove", "fix_number", "add_tool"}
         for action in actions
     )
+    # One hint per action per bullet: scope wording does not add a second
+    # soften_or_remove for the same bullet.
+    for index in range(len(result.bullets)):
+        per_bullet = [
+            hint.action for hint in result.rewrite_hints if hint.bullet_index == index
+        ]
+        assert len(per_bullet) == len(set(per_bullet))
     # Hints are directives + spans, never rewritten resume wording.
     for hint in result.rewrite_hints:
         assert "Reduced tail latency by 40%." not in hint.detail
         for span in hint.evidence_spans:
             if span.source == "readme":
                 assert span.text in README
+
+
+def test_add_tool_is_only_suggested_for_a_relevant_tool():
+    card = ProjectCard(
+        name="demo",
+        url="https://github.com/octocat/demo",
+        readme="A service built on Uvicorn.",
+        dependencies=["uvicorn"],
+    )
+    result = _review(
+        card,
+        ResumeProject(title="Demo", repo="demo", bullets=["Used FastAPI."]),
+    )
+    hint = next(
+        hint for hint in result.rewrite_hints if hint.action == "add_tool"
+    )
+    assert hint.bullet_index == 0
+    assert "uvicorn" in hint.detail.lower()
+    assert hint.evidence_spans[0].text in card.readme
+
+
+def test_add_tool_is_not_suggested_for_an_unrelated_tool():
+    card = ProjectCard(
+        name="demo",
+        url="https://github.com/octocat/demo",
+        readme="A service built on Uvicorn.",
+        dependencies=["uvicorn"],
+    )
+    result = _review(
+        card,
+        ResumeProject(title="Demo", repo="demo", bullets=["Used Kubernetes."]),
+    )
+    assert all(hint.action != "add_tool" for hint in result.rewrite_hints)
+    assert any(hint.action == "soften_or_remove" for hint in result.rewrite_hints)
 
 
 def test_scope_word_warning_does_not_turn_a_claim_into_an_accusation():
@@ -252,7 +296,7 @@ def test_rank_marks_matched_projects_keep_and_other_projects_add(monkeypatch):
     assert by_name["rag-service"].resume_status == "matched"
     assert by_name["rag-service"].suggested_action in {"keep", "rewrite"}
     assert by_name["other-service"].resume_status == "unmatched"
-    assert by_name["other-service"].suggested_action == "add"
+    assert by_name["other-service"].suggested_action == "add_or_check"
     assert response.resume_summary is not None
     assert response.resume_summary.matched_titles == ["RAG service"]
 

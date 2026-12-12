@@ -39,7 +39,7 @@ def _key(text: str) -> str:
 
 
 def _title_tokens(text: str) -> set[str]:
-    # Split camelCase before folding case, so "SmartMeal" and "smart-meal"
+    # Split camelCase before folding case, so "TaskBoard" and "task-board"
     # produce the same words for the near-exact comparison.
     expanded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text or "")
     words = re.split(r"[^a-z0-9]+", _plain(expanded).lower())

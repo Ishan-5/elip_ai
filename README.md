@@ -260,7 +260,7 @@ curl http://127.0.0.1:8000/api/health
 ```
 
 Verified on Windows/Docker 29.4.3: the container is 272 MB, runs as the non-root
-`appuser`, passes its health check, and a live `POST /api/rank` against `Ishan-5`
+`appuser`, passes its health check, and a live `POST /api/rank` against a public profile
 returned `29 analyzed = 12 displayed + 17 left off` with `embeddings_used=false`.
 
 Cloud deploy (Render / Railway) still needs your account/credentials:
@@ -294,5 +294,6 @@ Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
 - Resume and claim text is never logged, cached or written to disk; cache keys contain
   only the username and a hash of the JD.
 - Integration guide for Elip: [`docs/INTEGRATION.md`](docs/INTEGRATION.md).
+- Supported ecosystems and honest limitations: [`docs/LIMITS.md`](docs/LIMITS.md).
 - Audit findings -> fixes -> tests: [`docs/AUDIT.md`](docs/AUDIT.md).
 - 90-second demo script: [`docs/DEMO.md`](docs/DEMO.md).

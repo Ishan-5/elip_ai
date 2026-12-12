@@ -1,6 +1,6 @@
-"""Reproduce the audit findings against a real profile.
+"""Reproduce the audit findings against a public profile.
 
-    python scripts/repro_profile.py Ishan-5
+    python scripts/repro_profile.py octocat [path/to/jd.txt]
 
 This runs the *same* deterministic pipeline the API uses:
 
@@ -27,10 +27,12 @@ from app.rank import global_gaps, leave_off_projects, rank_projects, resume_wort
 
 
 async def main() -> int:
-    username = sys.argv[1] if len(sys.argv) > 1 else "Ishan-5"
-    jd_path = Path("D:/elipai.txt")
-    jd = jd_path.read_text(encoding="utf-8") if jd_path.exists() else (
-        "Requirements\nBuild RAG pipelines, LLM evals, embeddings and vector search in Python.\n"
+    username = sys.argv[1] if len(sys.argv) > 1 else "octocat"
+    jd_path = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+    jd = (
+        jd_path.read_text(encoding="utf-8")
+        if jd_path is not None and jd_path.exists()
+        else "Requirements\nBuild RAG pipelines, LLM evals, embeddings and vector search in Python.\n"
     )
 
     username = parse_username(username)

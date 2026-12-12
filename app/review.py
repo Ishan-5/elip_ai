@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .claims import tokenize, verify_claim
+from .claims import _norm_lib, tokenize, verify_claim
 from .config import settings
 from .extract import _METRIC
 from .models import (
@@ -23,6 +23,7 @@ from .models import (
 )
 from .resume import match_resume_projects
 from .service import analyze_github
+from .skills import DEPENDENCY_SKILLS, extract_skills
 
 MAX_HINTS = 12
 MAX_UNUSED = 8
@@ -130,6 +131,19 @@ def _unused_facts(
     return facts[:MAX_UNUSED]
 
 
+def _tool_is_relevant(tool: UnusedFact, verdict: ClaimVerdict) -> bool:
+    """True when the unused tool belongs to a skill family the bullet names.
+
+    ``add_tool`` used to suggest the first unused tool for every unverified tool,
+    so a bullet about Kubernetes could be told to add FastAPI. Relevance is a
+    deterministic skill overlap between the bullet and the tool.
+    """
+    bullet_skills = set(extract_skills(verdict.text, strict=False))
+    tool_skills = set(DEPENDENCY_SKILLS.get(_norm_lib(tool.text), []))
+    tool_skills.update(extract_skills(tool.text, strict=False))
+    return bool(bullet_skills & tool_skills)
+
+
 def _rewrite_hints(
     bullets: list[ClaimVerdict],
     unused: list[UnusedFact],
@@ -139,6 +153,7 @@ def _rewrite_hints(
     unused_tools = [fact for fact in unused if fact.kind == "tool"]
 
     for index, verdict in enumerate(bullets):
+        per_bullet: dict[str, RewriteHint] = {}
         if verdict.verdict == "contradicted":
             action = "fix_number" if verdict.fault_type == "number_mismatch" else "soften_or_remove"
             detail = (
@@ -148,54 +163,62 @@ def _rewrite_hints(
                 else "The README explicitly negates this tool or behaviour; remove or "
                 "correct the claim."
             )
-            hints.append(
-                RewriteHint(
-                    action=action,
-                    detail=detail,
-                    bullet_index=index,
-                    evidence_spans=list(verdict.evidence_spans),
-                )
+            per_bullet[action] = RewriteHint(
+                action=action,
+                detail=detail,
+                bullet_index=index,
+                evidence_spans=list(verdict.evidence_spans),
             )
         elif verdict.verdict == "not_evidenced":
-            if verdict.fault_type == "unverified_tool" and unused_tools:
-                tool = unused_tools[0]
-                hints.append(
-                    RewriteHint(
-                        action="add_tool",
-                        detail=(
-                            f"The bullet's tool is unverified. The repo's evidence does "
-                            f"show {tool.text!r}; add it only if the bullet is about that "
-                            "work."
-                        ),
-                        bullet_index=index,
-                        evidence_spans=[ClaimSpan(source=tool.source, text=tool.span)],
-                    )
+            relevant = (
+                next(
+                    (
+                        tool
+                        for tool in unused_tools
+                        if _tool_is_relevant(tool, verdict)
+                    ),
+                    None,
+                )
+                if verdict.fault_type == "unverified_tool"
+                else None
+            )
+            if relevant is not None:
+                per_bullet["add_tool"] = RewriteHint(
+                    action="add_tool",
+                    detail=(
+                        "The bullet's tool is unverified. The repo's evidence does "
+                        f"show {relevant.text!r}; add it only if the bullet is about "
+                        "that work."
+                    ),
+                    bullet_index=index,
+                    evidence_spans=[
+                        ClaimSpan(source=relevant.source, text=relevant.span)
+                    ],
                 )
             else:
-                hints.append(
-                    RewriteHint(
-                        action="soften_or_remove",
-                        detail=(
-                            "No README or dependency evidence supports this specific "
-                            "claim; soften it to what the project shows or remove it."
-                        ),
-                        bullet_index=index,
-                        evidence_spans=list(verdict.evidence_spans),
-                    )
-                )
-        if verdict.unverified_scope:
-            hints.append(
-                RewriteHint(
+                per_bullet["soften_or_remove"] = RewriteHint(
                     action="soften_or_remove",
                     detail=(
-                        "The README does not support this scope wording ("
-                        + ", ".join(repr(term) for term in verdict.unverified_scope)
-                        + "); soften or remove it. This is a warning, not an accusation."
+                        "No README or dependency evidence supports this specific "
+                        "claim; soften it to what the project shows or remove it."
                     ),
                     bullet_index=index,
                     evidence_spans=list(verdict.evidence_spans),
                 )
+        if verdict.unverified_scope:
+            per_bullet["soften_or_remove"] = RewriteHint(
+                action="soften_or_remove",
+                detail=(
+                    "The README does not support this scope wording ("
+                    + ", ".join(repr(term) for term in verdict.unverified_scope)
+                    + "); soften or remove it. This is a warning, not an accusation."
+                ),
+                bullet_index=index,
+                evidence_spans=list(verdict.evidence_spans),
             )
+        # One hint per action per bullet: the scope wording is the most specific
+        # soften_or_remove, so it replaces the generic one above.
+        hints.extend(per_bullet.values())
         if len(hints) >= MAX_HINTS:
             return hints[:MAX_HINTS]
 

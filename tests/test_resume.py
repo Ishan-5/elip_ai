@@ -20,21 +20,21 @@ def resume_project(title: str, repo: str | None = None, bullets: list[str] | Non
 
 def test_repo_under_a_different_resume_title_matches():
     matches = match_resume_projects(
-        [resume_project("RAG Stress Tester")],
-        [card("rag-stress-tester")],
+        [resume_project("RAG Eval Harness")],
+        [card("rag-eval-harness")],
     )
     assert matches[0].status == "matched"
-    assert matches[0].repo == "rag-stress-tester"
+    assert matches[0].repo == "rag-eval-harness"
     assert matches[0].match_reason == "exact_title"
 
 
 def test_near_exact_title_handles_camelcase_with_a_generic_suffix():
     matches = match_resume_projects(
-        [resume_project("SmartMeal App")],
-        [card("smart-meal-demo")],
+        [resume_project("TaskBoard App")],
+        [card("task-board-demo")],
     )
     assert matches[0].status == "matched"
-    assert matches[0].repo == "smart-meal-demo"
+    assert matches[0].repo == "task-board-demo"
     assert matches[0].match_reason == "near_exact_title"
 
 
@@ -58,11 +58,11 @@ def test_ampersand_matches_the_word_and():
 
 
 def test_hyphen_underscore_and_camelcase_are_the_same_title():
-    cards = [card("smart-meal")]
-    for title in ("Smart Meal", "smart_meal", "smartMeal", "SmartMeal"):
+    cards = [card("task-board")]
+    for title in ("Task Board", "task_board", "taskBoard", "TaskBoard"):
         matches = match_resume_projects([resume_project(title)], cards)
         assert matches[0].status == "matched", title
-        assert matches[0].repo == "smart-meal"
+        assert matches[0].repo == "task-board"
 
 
 def test_two_resume_projects_can_map_to_one_repo():
@@ -78,7 +78,7 @@ def test_two_resume_projects_can_map_to_one_repo():
 def test_repo_missing_from_resume_is_unmatched_without_a_hint():
     matches = match_resume_projects(
         [resume_project("Portfolio Website")],
-        [card("rag-stress-tester")],
+        [card("rag-eval-harness")],
     )
     assert matches[0].status == "unmatched"
     assert matches[0].repo is None
@@ -87,7 +87,7 @@ def test_repo_missing_from_resume_is_unmatched_without_a_hint():
 def test_complete_resume_list_upgrades_no_match_to_missing():
     matches = match_resume_projects(
         [resume_project("Portfolio Website")],
-        [card("rag-stress-tester")],
+        [card("rag-eval-harness")],
         resume_complete=True,
     )
     assert matches[0].status == "missing"
@@ -106,11 +106,11 @@ def test_ambiguous_mapping_returns_candidates_without_guessing():
 
 def test_repo_hint_wins_over_a_different_title():
     matches = match_resume_projects(
-        [resume_project("My best project", repo="https://github.com/me/rag-stress-tester.git")],
-        [card("rag-stress-tester"), card("something-else")],
+        [resume_project("My best project", repo="https://github.com/me/rag-eval-harness.git")],
+        [card("rag-eval-harness"), card("something-else")],
     )
     assert matches[0].status == "matched"
-    assert matches[0].repo == "rag-stress-tester"
+    assert matches[0].repo == "rag-eval-harness"
     assert matches[0].match_reason == "repo_hint"
 
 
@@ -123,8 +123,8 @@ def test_repo_hint_accepts_owner_name_and_bare_name():
 
 def test_unmatched_repo_hint_is_missing_and_does_not_fall_back_to_title():
     matches = match_resume_projects(
-        [resume_project("RAG Stress Tester", repo="deleted/renamed-repo")],
-        [card("rag-stress-tester")],
+        [resume_project("RAG Eval Harness", repo="deleted/renamed-repo")],
+        [card("rag-eval-harness")],
     )
     assert matches[0].status == "missing"
     assert matches[0].match_reason == "repo_hint_not_found"

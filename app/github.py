@@ -32,7 +32,15 @@ from .config import settings
 API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
 ALLOWED_HOSTS = frozenset({"api.github.com", "raw.githubusercontent.com"})
-DEPENDENCY_PATHS = ("requirements.txt", "pyproject.toml", "package.json")
+DEPENDENCY_PATHS = (
+    "requirements.txt",
+    "pyproject.toml",
+    "package.json",
+    "pom.xml",
+    "build.gradle",
+    "go.mod",
+    "Cargo.toml",
+)
 MAX_REDIRECTS = 3
 MAX_REPO_PAGES = 20
 # Unauthenticated GitHub allows 60 requests/hour. Leave headroom for profile and

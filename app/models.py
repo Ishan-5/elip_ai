@@ -19,7 +19,7 @@ class ResumeProject(BaseModel):
 
 
 ResumeStatus = Literal["matched", "missing", "ambiguous", "unmatched"]
-SuggestedAction = Literal["add", "keep", "rewrite", "leave_off"]
+SuggestedAction = Literal["add", "add_or_check", "keep", "rewrite", "leave_off"]
 
 
 class ResumeSummary(BaseModel):
@@ -64,7 +64,17 @@ class GithubProfile(BaseModel):
     html_url: str
 
 
-ClaimSource = Literal["claim", "readme", "requirements.txt", "pyproject.toml", "package.json"]
+ClaimSource = Literal[
+    "claim",
+    "readme",
+    "requirements.txt",
+    "pyproject.toml",
+    "package.json",
+    "pom.xml",
+    "build.gradle",
+    "go.mod",
+    "Cargo.toml",
+]
 
 
 class Claim(BaseModel):
@@ -81,6 +91,26 @@ class ClaimSpan(BaseModel):
     text: str
 
 
+class ClaimPart(BaseModel):
+    """One atomic sub-claim inside a bullet.
+
+    Bullets are split on conjunctions, commas and semicolons so a number stays
+    next to the words it measures. The bullet verdict is the worst part, and the
+    parts are always listed so a caller can see which fragment failed.
+    """
+
+    text: str
+    verdict: Literal["supported", "not_evidenced", "contradicted"]
+    reason: str
+    note: str = ""
+    fault_type: str = "none"
+    evidence_spans: list[ClaimSpan] = Field(default_factory=list)
+    unverified_scope: list[str] = Field(default_factory=list)
+    # Tool/library names that this part claimed but the evidence did not support.
+    unverified_terms: list[str] = Field(default_factory=list)
+    dependency_present: bool = False
+
+
 class ClaimVerdict(BaseModel):
     text: str
     repo: str | None = None
@@ -93,6 +123,7 @@ class ClaimVerdict(BaseModel):
     conflict_hint: str = ""
     unverified_scope: list[str] = Field(default_factory=list)
     dependency_present: bool = False
+    parts: list[ClaimPart] = Field(default_factory=list)
 
 
 class ClaimMeta(BaseModel):

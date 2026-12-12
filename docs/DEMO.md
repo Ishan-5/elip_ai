@@ -13,7 +13,7 @@ uvicorn app.main:app --port 8000
 - Browser tab 1: `http://127.0.0.1:8000`
 - Browser tab 2: `http://127.0.0.1:8000/docs` (OpenAPI)
 - Keep the Elip JD in the clipboard.
-- Use a profile you can talk about honestly (e.g. `Ishan-5` or `karpathy`).
+- Use a public profile you can talk about honestly (e.g. `octocat` or `karpathy`).
 - RepoRank is fully deterministic; there is no key to configure.
 
 | Time | Shot | Say |

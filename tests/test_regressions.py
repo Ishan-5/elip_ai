@@ -1,4 +1,4 @@
-"""Regression tests for the audit findings on a real profile (Ishan-5).
+"""Regression tests for the audit findings on synthetic profiles.
 
 Each test pins one failure class that was reproduced against real GitHub data:
 
@@ -30,11 +30,11 @@ Nice to have
 Docker
 """
 
-ROUTEWISE_README = """# routewise-demo
+UPSTREAM_README = """# router-demo
 
-A standalone RAG Q&A assistant that consumes the deployed routewise router purely
+A standalone RAG Q&A assistant that consumes the deployed upstream router purely
 over HTTP -- the same way any third-party app would. It does **not** import or
-depend on the routewise source repo.
+depend on the upstream router source repo.
 
 ## What it proves
 
@@ -69,8 +69,8 @@ def _card(name: str, readme: str, *, deps: dict[str, str] | None = None,
           description: str = "", language: str = "Python") -> ProjectCard:
     repo = Repo(
         name=name,
-        full_name=f"ishan/{name}",
-        url=f"https://github.com/ishan/{name}",
+        full_name=f"octocat/{name}",
+        url=f"https://github.com/octocat/{name}",
         description=description,
         language=language,
         stars=stars,
@@ -84,7 +84,7 @@ def _card(name: str, readme: str, *, deps: dict[str, str] | None = None,
 def test_relevant_rag_repo_is_not_dropped_for_low_stars():
     cards = [
         _card(
-            "rag-stress-tester",
+            "rag-eval-harness",
             RAG_README,
             deps={
                 "requirements.txt": "sentence-transformers\nchromadb\nrank-bm25\npytest\n"
@@ -93,16 +93,16 @@ def test_relevant_rag_repo_is_not_dropped_for_low_stars():
             updated="2026-06-26T00:00:00Z",
         ),
         _card(
-            "autostream-agent",
-            "# autostream-agent\n\nA streaming chat UI for a hosted model. "
+            "streaming-chat-demo",
+            "# streaming-chat-demo\n\nA streaming chat UI for a hosted model. "
             "Built with Streamlit and a remote API key.\n",
             deps={"requirements.txt": "streamlit\nopenai\n"},
             stars=120,
             updated="2026-11-01T00:00:00Z",
         ),
         _card(
-            "DSA",
-            "# DSA\n\nSolutions to common data-structures and algorithms problems in Python.\n"
+            "algorithms-practice",
+            "# algorithms-practice\n\nSolutions to common data-structures and algorithms problems in Python.\n"
             "Each file contains a short explanation and unit tests so the repo can be\n"
             "used as a study reference. Covers arrays, trees, graphs and dynamic programming.\n",
             description="Data structures and algorithms practice",
@@ -119,16 +119,18 @@ def test_relevant_rag_repo_is_not_dropped_for_low_stars():
     shortlist = [p for p in ranked if resume_worthy(by_name[p.name], p)][:14]
     names = [p.name for p in shortlist]
 
-    assert "rag-stress-tester" in names, names
-    assert shortlist[0].name == "rag-stress-tester"
+    assert "rag-eval-harness" in names, names
+    assert shortlist[0].name == "rag-eval-harness"
     ranked_names = [p.name for p in ranked]
-    assert ranked_names.index("rag-stress-tester") < ranked_names.index("DSA")
+    assert ranked_names.index("rag-eval-harness") < ranked_names.index(
+        "algorithms-practice"
+    )
 
 
 def test_no_built_with_python_evidence_fact():
     card = _card(
-        "langchain-document-loaders",
-        "# langchain-document-loaders\n\nBuilt with python.\n\n"
+        "document-loaders-demo",
+        "# document-loaders-demo\n\nBuilt with python.\n\n"
         "A small collection of loaders for odd file formats used in a larger RAG demo.\n",
         deps={"requirements.txt": "langchain\npython-dotenv\n"},
         description="Document loaders",
@@ -138,10 +140,10 @@ def test_no_built_with_python_evidence_fact():
     assert all(not f.fact.lower().startswith("built ") for f in card.evidence_facts)
 
 
-def test_upstream_routewise_features_are_not_attributed_to_demo():
+def test_upstream_features_are_not_attributed_to_demo():
     card = _card(
-        "routewise-demo",
-        ROUTEWISE_README,
+        "router-demo",
+        UPSTREAM_README,
         deps={"requirements.txt": "httpx\nstreamlit\npython-dotenv\n"},
         description="RAG Q&A demo over a hosted router",
     )
@@ -168,8 +170,8 @@ def test_embeddings_from_dependency_file_not_readme():
 
 def test_token_embeddings_are_not_retrieval_embeddings():
     card = _card(
-        "minGPT",
-        "# minGPT\n\nA minimal PyTorch re-implementation of GPT for training and inference. "
+        "mini-gpt",
+        "# mini-gpt\n\nA minimal PyTorch re-implementation of GPT for training and inference. "
         "It uses learned positional embeddings and a token embedding table, plus a causal "
         "self-attention stack.\n",
         deps={"requirements.txt": "torch\nnumpy\n"},
@@ -180,8 +182,8 @@ def test_token_embeddings_are_not_retrieval_embeddings():
 
 def test_readme_promises_never_become_summary_or_evidence_facts():
     card = _card(
-        "neuraltalk2",
-        "# neuraltalk2\n\nRecurrent Neural Network captions your images. "
+        "image-captioner",
+        "# image-captioner\n\nRecurrent Neural Network captions your images. "
         "This implementation is batched, uses Torch, runs on a GPU, and supports "
         "CNN finetuning on top of a pretrained checkpoint.\n\n"
         "This current code gets ~0.9 CIDEr. I will submit the actual result soon.\n",
@@ -226,7 +228,7 @@ def test_every_analyzed_repo_is_displayed_or_left_off():
 def test_leave_off_explains_every_excluded_project():
     needs_readme = ProjectCard(
         name="new_project",
-        url="https://github.com/ishan/new_project",
+        url="https://github.com/octocat/new_project",
         needs_readme=True,
         readme_chars=12,
     )
