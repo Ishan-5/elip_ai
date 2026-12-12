@@ -1,7 +1,6 @@
 """The simulated assistant demo must contradict a wrong number and pass the fix."""
 from __future__ import annotations
 
-import asyncio
 import sys
 
 from app.claims import verify_claim
@@ -15,10 +14,10 @@ README = (
 )
 
 
-def _card() -> ProjectCard:
+def _card(name: str = "demo") -> ProjectCard:
     return ProjectCard(
-        name="demo",
-        url="https://github.com/example/demo",
+        name=name,
+        url=f"https://github.com/example/{name}",
         readme=README,
         evidence_facts=extract_evidence_facts(README),
     )
@@ -33,7 +32,7 @@ def test_demo_finds_a_wrong_number_that_is_contradicted():
     assert verify_claim(corrected, card).verdict == "supported"
 
 
-def test_demo_end_to_end_prints_both_verdicts(monkeypatch, capsys):
+def test_demo_profile_mode_prints_both_verdicts(monkeypatch, capsys):
     card = _card()
 
     async def fake_analyze(github):
@@ -55,10 +54,71 @@ def test_demo_end_to_end_prints_both_verdicts(monkeypatch, capsys):
     monkeypatch.setattr(assistant_sim, "verify_claims_for_profile", fake_verify)
     monkeypatch.setattr(sys, "argv", ["assistant_sim.py", "example"])
 
-    code = asyncio.run(assistant_sim.main())
+    code = assistant_sim.main()
     output = capsys.readouterr().out
     assert code == 0
     assert "contradicted" in output
     assert "supported" in output
     assert "PASS" in output
     assert "62%" in output
+
+
+def test_demo_fixture_mode_needs_no_network(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["assistant_sim.py", "--fixture"])
+    code = assistant_sim.main()
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "built-in fixture" in output
+    assert "contradicted" in output
+    assert "supported" in output
+    assert "PASS" in output
+
+
+def test_demo_repo_mode_uses_the_requested_repo(monkeypatch, capsys):
+    card = _card("nanoGPT")
+
+    async def fake_card_for_repo(github, repo):
+        assert (github, repo) == ("karpathy", "nanoGPT")
+        return card
+
+    monkeypatch.setattr(assistant_sim, "_card_for_repo", fake_card_for_repo)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["assistant_sim.py", "--github", "karpathy", "--repo", "nanoGPT"],
+    )
+
+    code = assistant_sim.main()
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "karpathy/nanoGPT" in output
+    assert "contradicted" in output
+    assert "supported" in output
+    assert "PASS" in output
+
+
+def test_demo_repo_mode_fails_clearly_without_a_numeric_fact(
+    monkeypatch, capsys
+):
+    card = ProjectCard(
+        name="docs-only",
+        url="https://github.com/example/docs-only",
+        readme="# Docs only\n\nThis repository contains documentation.\n",
+        evidence_facts=[],
+    )
+
+    async def fake_card_for_repo(github, repo):
+        return card
+
+    monkeypatch.setattr(assistant_sim, "_card_for_repo", fake_card_for_repo)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["assistant_sim.py", "--github", "example", "--repo", "docs-only"],
+    )
+
+    code = assistant_sim.main()
+    output = capsys.readouterr().out
+    assert code == 2
+    assert "No README-backed number" in output
+    assert "--fixture" in output

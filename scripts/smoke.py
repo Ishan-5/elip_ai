@@ -1,26 +1,38 @@
 """Smoke test the three primary tools over REST.
 
     python scripts/smoke.py
-    python scripts/smoke.py --base-url http://127.0.0.1:8000 --github octocat
+    python scripts/smoke.py --base-url http://127.0.0.1:8000 --github octocat --repo Spoon-Knife
     python scripts/smoke.py --api-key "$REPORANK_API_KEY"
 
 Exercises, in order:
 
 1. ``get_github_projects`` -> ``GET /v1/projects``
-2. ``get_project_evidence`` -> ``POST /v1/evidence``
+2. ``get_project_evidence`` -> ``POST /v1/evidence`` (query ``forking`` on
+   ``octocat/Spoon-Knife``; the returned span is re-checked against the raw
+   README, so a fabricated offset fails the run)
 3. ``verify_claims`` -> ``POST /v1/verify-claims``
 
 Prints one PASS/FAIL line per check and exits non-zero if anything fails. It reads
 only public data and sends no resume text: the claim is taken from a public README
-evidence fact.
+evidence fact. The README check fetches the public raw file and imports the same
+``app.text`` canonicaliser the server uses, so the comparison is against the exact
+string spans are defined on.
 """
 from __future__ import annotations
 
 import argparse
 import os
 import sys
+from pathlib import Path
+from urllib.parse import quote
 
 import httpx
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.text import canonicalize_readme_meta  # noqa: E402
 
 VERDICTS = {"supported", "not_evidenced", "contradicted"}
 
@@ -36,6 +48,11 @@ def main(argv: list[str] | None = None) -> int:
         "--github",
         default="octocat",
         help="public GitHub username used for the smoke run (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--repo",
+        default="Spoon-Knife",
+        help="public repo used for evidence + claims (default: %(default)s)",
     )
     parser.add_argument(
         "--api-key",
@@ -79,7 +96,18 @@ def main(argv: list[str] | None = None) -> int:
                 print("\nSmoke run cannot continue without a project.")
                 return 1
 
-            project = projects[0]
+            repo = args.repo
+            project = next(
+                (p for p in projects if p["name"].lower() == repo.lower()), None
+            )
+            if project is None:
+                check(
+                    "get_github_projects",
+                    False,
+                    f"repo {repo!r} was not returned; pass --repo with one of "
+                    + ", ".join(p["name"] for p in projects),
+                )
+                return 1
             repo = project["name"]
             fact_text = ""
             for fact in project.get("evidence_facts", []):
@@ -93,24 +121,50 @@ def main(argv: list[str] | None = None) -> int:
                 json={
                     "github": args.github,
                     "repo": repo,
-                    "query": "overview and results",
+                    "query": "forking",
                     "k": 3,
                 },
             )
             body = resp.json() if resp.status_code == 200 else {}
             chunks = body.get("chunks", [])
+            detail = f"HTTP {resp.status_code}, {len(chunks)} chunks"
+
+            readme = ""
+            if resp.status_code == 200 and chunks:
+                provenance = project.get("provenance") or {}
+                branch = provenance.get("default_branch") or "main"
+                path = project.get("readme_path") or "README.md"
+                raw_url = (
+                    "https://raw.githubusercontent.com/"
+                    f"{quote(args.github, safe='')}/{quote(repo, safe='')}/"
+                    f"{quote(branch, safe='/')}/{quote(path, safe='/')}"
+                )
+                raw = httpx.get(raw_url, timeout=args.timeout)
+                if raw.status_code == 200:
+                    readme = canonicalize_readme_meta(raw.text).text
+                else:
+                    detail += f", README fetch HTTP {raw.status_code}"
+
             spans_ok = all(
                 isinstance(chunk.get("span"), str)
                 and isinstance(chunk.get("start"), int)
                 and isinstance(chunk.get("end"), int)
                 for chunk in chunks
             )
+            inside_readme = bool(readme) and any(
+                chunk.get("source") == "readme"
+                and 0 <= chunk["start"] <= chunk["end"] <= len(readme)
+                and readme[chunk["start"] : chunk["end"]] == chunk["span"]
+                for chunk in chunks
+            )
             check(
                 "get_project_evidence",
                 resp.status_code == 200
                 and body.get("untrusted_text") is True
-                and spans_ok,
-                f"HTTP {resp.status_code}, {len(chunks)} chunks",
+                and len(chunks) >= 1
+                and spans_ok
+                and inside_readme,
+                detail + ("; span verified inside README" if inside_readme else ""),
             )
 
             # 3. verify_claims
