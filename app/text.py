@@ -16,6 +16,7 @@ because README content is data.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 # Keep a generous but bounded README. Spans are always relative to this value.
 MAX_README_CHARS = 20_000
@@ -44,15 +45,36 @@ _INSTRUCTION = re.compile(
 )
 
 
-def canonicalize_readme(text: str, max_chars: int = MAX_README_CHARS) -> str:
-    """Return the single canonical README used for every span and offset."""
+@dataclass(frozen=True)
+class CanonicalReadme:
+    """The canonical README plus the facts needed to report provenance."""
+
+    text: str
+    truncated: bool
+    original_chars: int
+
+
+def canonicalize_readme_meta(
+    text: str, max_chars: int = MAX_README_CHARS
+) -> CanonicalReadme:
+    """Sanitise once and report whether the length cap actually cut text."""
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     text = _HTML_COMMENT.sub("", text)
     text = _HIDDEN_BLOCK.sub("", text)
     text = _HIDDEN_ELEMENT.sub("", text)
     text = text.translate(_ZERO_WIDTH)
     text = _CONTROL.sub("", text)
-    return text.strip()[:max_chars]
+    stripped = text.strip()
+    return CanonicalReadme(
+        text=stripped[:max_chars],
+        truncated=len(stripped) > max_chars,
+        original_chars=len(stripped),
+    )
+
+
+def canonicalize_readme(text: str, max_chars: int = MAX_README_CHARS) -> str:
+    """Return the single canonical README used for every span and offset."""
+    return canonicalize_readme_meta(text, max_chars).text
 
 
 def is_instruction_like(text: str) -> bool:

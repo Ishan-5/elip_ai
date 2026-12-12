@@ -15,9 +15,9 @@ from .grounding import (
     placeholder_text,
     setup_prose,
 )
-from .models import EvidenceFact, ProjectCard
+from .models import EvidenceFact, FactSheet, ProjectCard, Provenance
 from .skills import dependency_skills, extract_skills, is_hypothetical
-from .text import canonicalize_readme, is_instruction_like
+from .text import canonicalize_readme_meta, is_instruction_like
 
 _BADGE = re.compile(r"!\[[^\]]*\]\([^)]*\)|\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)")
 _LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
@@ -76,6 +76,13 @@ _IMPERATIVE = re.compile(
     r"(?i)^(?:for each|register|open|create|add|run|use|set|install|configure|build|"
     r"paste|start|launch|try|follow|navigate|go to|click|select|enter|copy|clone|"
     r"download|make sure|ensure)\b"
+)
+# Marketing framing is not evidence about what the project actually does.
+_MARKETING = re.compile(
+    r"(?i)\b(?:revolutionary|best[- ]in[- ]class|world[- ]class|cutting[- ]edge|"
+    r"game[- ]chang(?:er|ing)|state[- ]of[- ]the[- ]art|next[- ]generation|"
+    r"seamless(?:ly)?|effortless(?:ly)?|empower(?:s|ing)?|unlock(?:s|ing)?|"
+    r"transform(?:s|ing)?|supercharge(?:s|d)?|the future of)\b"
 )
 
 
@@ -173,7 +180,7 @@ def _usable_highlight(text: str) -> bool:
         return False
     if placeholder_text(text) or dangling_text(text):
         return False
-    if setup_prose(text):
+    if setup_prose(text) or _MARKETING.search(text):
         return False
     if _IMPERATIVE.match(text):
         return False
@@ -340,7 +347,8 @@ def extract_evidence_facts(readme: str, limit: int = 4) -> list[EvidenceFact]:
 
 
 def heuristic_card(repo: Repo) -> ProjectCard:
-    readme = canonicalize_readme(repo.readme or "")
+    canonical = canonicalize_readme_meta(repo.readme or "")
+    readme = canonical.text
     paragraphs = _readme_paragraphs(readme)
     readme_summary = next((p for p in paragraphs if _usable_summary(p)), "")
     # A concise GitHub description is usually a better one-line summary than the
@@ -403,6 +411,27 @@ def heuristic_card(repo: Repo) -> ProjectCard:
         repo.description.strip() or highlights or libraries or summary or repo.homepage
     )
     weak_evidence = needs_readme and not has_concrete
+    unique_evidence = list(dict.fromkeys(evidence))[:20]
+    dependencies = libraries[:30]
+    fact_metrics = metrics[:4]
+    provenance = Provenance(
+        fetched_at=repo.fetched_at,
+        default_branch=repo.default_branch,
+        head_sha=repo.head_sha,
+    )
+    fact_sheet = FactSheet(
+        repo=repo.name,
+        url=repo.url,
+        provenance=provenance,
+        readme_path=repo.readme_path,
+        readme_chars=readme_chars,
+        readme_truncated=canonical.truncated,
+        languages=dict(repo.languages),
+        facts=evidence_facts,
+        dependencies=dependencies,
+        evidence=unique_evidence,
+        metrics=fact_metrics,
+    )
 
     return ProjectCard(
         name=repo.name,
@@ -412,13 +441,18 @@ def heuristic_card(repo: Repo) -> ProjectCard:
         stack=stack,
         highlights=highlights[:4],
         evidence_facts=evidence_facts,
-        metrics=metrics[:4],
+        metrics=fact_metrics,
         links=list(dict.fromkeys(links))[:5],
-        dependencies=libraries[:30],
-        evidence=list(dict.fromkeys(evidence))[:20],
+        dependencies=dependencies,
+        evidence=unique_evidence,
         stars=repo.stars,
         forks=repo.forks,
         readme_chars=readme_chars,
+        readme_truncated=canonical.truncated,
+        readme_path=repo.readme_path,
+        languages=dict(repo.languages),
+        provenance=provenance,
+        fact_sheet=fact_sheet,
         updated_at=repo.updated_at,
         has_demo=has_demo,
         needs_readme=needs_readme,

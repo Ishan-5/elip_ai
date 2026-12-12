@@ -35,6 +35,7 @@ from .models import (
     ClaimVerdict,
     GithubProfile,
     ProjectCard,
+    RankCounts,
     RankMeta,
     RankResponse,
     Requirements,
@@ -109,8 +110,9 @@ async def analyze_github(github: str) -> tuple[GithubProfile, list[ProjectCard]]
     profile, repos, _skipped = await fetch_profile_bundle(username)
     if not repos:
         raise GithubError("No public, non-fork repositories found for this profile.")
-    await attach_evidence(username, repos)
-    cards = build_cards(repos)
+    analyzed = repos[: settings.max_analyze]
+    await attach_evidence(username, analyzed)
+    cards = build_cards(analyzed)
     return _profile_model(profile), cards
 
 
@@ -215,7 +217,15 @@ async def rank_for_jd(
     for index, project in enumerate(shortlist, start=1):
         project.rank = index
         card = by_name.get(project.name)
-        project.evidence_facts = list(card.evidence_facts) if card else []
+        if card:
+            project.evidence_facts = list(card.evidence_facts)
+            project.fact_sheet = card.fact_sheet
+            project.provenance = card.provenance
+            project.languages = dict(card.languages)
+            project.readme_path = card.readme_path
+            project.readme_truncated = card.readme_truncated
+        else:
+            project.evidence_facts = []
         if resume_projects:
             if project.name in matched_repos:
                 project.resume_status = "matched"
@@ -254,6 +264,35 @@ async def rank_for_jd(
         f"{len(leave_off)} left off; {len(skipped_models)} not considered (see skipped)."
     )
 
+    # Every public repo the API returned must be in exactly one bucket. Found
+    # counts repo objects returned across all pages, before filtering; analyzed
+    # repos split into displayed + left off, and skipped carries a reason each.
+    found = profile.repos_returned or (len(repos) + len(skipped))
+    displayed = len(shortlist)
+    left_off_count = len(leave_off)
+    skipped_count = len(skipped_models)
+    balanced = found == displayed + left_off_count + skipped_count
+    if not balanced:
+        notes.append(
+            f"COUNT MISMATCH: {found} repos returned, but {displayed} displayed + "
+            f"{left_off_count} left off + {skipped_count} skipped = "
+            f"{displayed + left_off_count + skipped_count}."
+        )
+    bucket_names = (
+        [p.name for p in shortlist]
+        + [p.name for p in leave_off]
+        + [s.name for s in skipped_models]
+    )
+    if len(bucket_names) != len(set(bucket_names)):
+        notes.append("COUNT MISMATCH: a repo appears in more than one bucket.")
+    counts = RankCounts(
+        found=found,
+        displayed=displayed,
+        left_off=left_off_count,
+        skipped=skipped_count,
+        balanced=balanced,
+    )
+
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     response = RankResponse(
         profile=_profile_model(profile),
@@ -266,11 +305,12 @@ async def rank_for_jd(
         resume_summary=resume_summary,
         meta=RankMeta(
             embeddings_used=False,
-            repos_found=profile.public_repos,
+            repos_found=found,
             repos_analyzed=len(cards),
-            projects_displayed=len(shortlist),
-            projects_left_off=len(leave_off),
-            repos_skipped=len(skipped_models),
+            projects_displayed=displayed,
+            projects_left_off=left_off_count,
+            repos_skipped=skipped_count,
+            counts=counts,
             elapsed_ms=elapsed_ms,
             cache_hit=False,
             notes=notes,

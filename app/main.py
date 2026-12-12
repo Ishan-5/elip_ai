@@ -11,9 +11,28 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import ROOT, settings
-from .github import GithubError
+from .github import TOKENLESS_API_BUDGET, GithubError
 from .models import Claim, ClaimReport, RankResponse, ResumeProject
 from .service import rank_for_jd, verify_claims_for_profile
+
+
+def _github_status(exc: GithubError) -> int:
+    if exc.code in {"github_rate_limited", "github_token_required"}:
+        return 429
+    if exc.code in {"github_unreachable", "github_upstream_error"}:
+        return 502
+    if exc.code in {"github_auth_failed", "github_forbidden"}:
+        return 502
+    if exc.code in {"host_not_allowed", "insecure_url"}:
+        return 500
+    return 400
+
+
+def _github_response(exc: GithubError) -> JSONResponse:
+    return JSONResponse(
+        status_code=_github_status(exc),
+        content={"detail": str(exc), "code": exc.code},
+    )
 
 
 class UTF8JSONResponse(JSONResponse):
@@ -112,6 +131,7 @@ async def health() -> dict:
         "deterministic": True,
         "embeddings_used": False,
         "github_token": bool(settings.github_token),
+        "unauthenticated_api_budget": TOKENLESS_API_BUDGET,
         "max_repos": settings.max_repos,
         "max_analyze": settings.max_analyze,
         "rate_limit_per_min": settings.rate_limit_per_min,
@@ -133,7 +153,7 @@ async def rank(payload: RankRequest) -> RankResponse:
             payload.resume_complete,
         )
     except GithubError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _github_response(exc)
 
 
 @app.post("/api/verify-claims", response_model=ClaimReport)
@@ -141,12 +161,12 @@ async def verify_claims(payload: VerifyClaimsRequest) -> ClaimReport:
     try:
         return await verify_claims_for_profile(payload.github, payload.claims)
     except GithubError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _github_response(exc)
 
 
 @app.exception_handler(GithubError)
 async def github_error_handler(_request, exc: GithubError) -> JSONResponse:
-    return JSONResponse(status_code=400, content={"detail": str(exc)})
+    return _github_response(exc)
 
 
 @app.get("/llms.txt", include_in_schema=False)

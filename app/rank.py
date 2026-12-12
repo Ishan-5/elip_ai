@@ -168,6 +168,11 @@ def rank_projects(cards: list[ProjectCard], req: Requirements) -> list[RankedPro
                 missing=missing,
                 evidence=list(dict.fromkeys(_evidence_for(s, card) for s in matched))[:8],
                 evidence_facts=list(card.evidence_facts),
+                fact_sheet=card.fact_sheet,
+                provenance=card.provenance,
+                languages=dict(card.languages),
+                readme_path=card.readme_path,
+                readme_truncated=card.readme_truncated,
                 needs_readme=card.needs_readme,
                 weak_evidence=card.weak_evidence,
             )

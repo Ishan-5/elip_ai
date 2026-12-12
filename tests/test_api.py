@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from app import main
+from app.github import GithubError
 
 client = TestClient(main.app)
 
@@ -66,3 +67,18 @@ def test_too_many_claims_is_422_before_github(monkeypatch):
 def test_empty_claim_list_is_422():
     response = client.post("/api/verify-claims", json={"github": "octocat", "claims": []})
     assert response.status_code == 422
+
+
+def test_missing_token_maps_to_a_clear_429(monkeypatch):
+    async def missing_token(*args, **kwargs):
+        raise GithubError(
+            "Without GITHUB_TOKEN the API allows 60 requests/hour; add GITHUB_TOKEN.",
+            "github_token_required",
+        )
+
+    monkeypatch.setattr(main, "rank_for_jd", missing_token)
+    response = client.post("/api/rank", json={"github": "octocat", "jd": JD})
+    assert response.status_code == 429
+    body = response.json()
+    assert body["code"] == "github_token_required"
+    assert "GITHUB_TOKEN" in body["detail"]

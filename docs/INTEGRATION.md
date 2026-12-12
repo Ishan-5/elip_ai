@@ -52,6 +52,28 @@ Response (trimmed):
           "end": 276
         }
       ],
+      "readme_path": "README.md",
+      "readme_truncated": false,
+      "provenance": {
+        "fetched_at": "2026-12-12T10:00:00Z",
+        "default_branch": "main",
+        "head_sha": "9f2c1ab"
+      },
+      "languages": {"Python": 91.2, "HTML": 8.8},
+      "fact_sheet": {
+        "repo": "rag-notes",
+        "readme_path": "README.md",
+        "readme_chars": 8124,
+        "readme_truncated": false,
+        "languages": {"Python": 91.2, "HTML": 8.8},
+        "facts": ["<the same verbatim evidence_facts>"],
+        "dependencies": ["pgvector", "fastapi"],
+        "provenance": {
+          "fetched_at": "2026-12-12T10:00:00Z",
+          "default_branch": "main",
+          "head_sha": "9f2c1ab"
+        }
+      },
       "needs_readme": false
     }
   ],
@@ -69,6 +91,7 @@ Response (trimmed):
     "repos_found": 24,
     "repos_analyzed": 20,
     "projects_displayed": 12,
+    "counts": {"found": 24, "displayed": 12, "left_off": 8, "skipped": 4, "balanced": true},
     "cache_hit": false,
     "elapsed_ms": 7400
   }
@@ -80,16 +103,26 @@ Where Elip can use each field:
 | Field | Use in the product |
 |---|---|
 | `projects[].rank` + `evidence_facts` | Order the "projects" section when tailoring a resume; show each fact with its verbatim source span so nothing is taken on trust |
+| `projects[].fact_sheet` | One citation object per project: same facts plus `provenance` (`fetched_at`, `default_branch`, `head_sha`), README path, languages and dependencies |
+| `projects[].readme_truncated` | `true` means the 20,000-character cap cut the README; spans are still exact against the sanitised, capped text |
 | `projects[].reason` | The "why this fit" line the product already promises on every match |
 | `projects[].matched` / `missing` | Concrete evidence and coaching per project |
 | `projects[].evidence` | Show *why* a skill was credited (README line or dependency) |
 | `projects[].needs_readme` | Prompt the candidate to document the project instead of inventing claims |
 | `leave_off[]` | The honest "don't put this on the resume for this role, and here's why" list |
 | `skipped[]` | Auditability: forks, archived/empty repos and cap overflows are never silently dropped |
+| `meta.counts` | Reconciliation: `found == displayed + left_off + skipped`, where `found` is the repo count GitHub returned |
 | `requirements.must_have` | Sanity-check Elip's own JD parse before ranking resumes |
 
 Latency: ~2-8s cold (network + README ingestion), <1s warm from the response cache.
 The endpoint is read-only and safe to retry (per-IP rate limited).
+
+Ingestion only contacts `api.github.com` and `raw.githubusercontent.com` over HTTPS;
+redirects to any other host are rejected. READMEs come from
+`GET /repos/{owner}/{repo}/readme` (so any accepted filename works) and dependency
+manifests come from raw at the repo's actual `default_branch`. A profile that would
+exceed the unauthenticated API budget returns HTTP 429 with `code:
+"github_token_required"`; set `GITHUB_TOKEN` server-side to ingest large profiles.
 
 ## 2. MCP tool (the "drop-in agent" story)
 

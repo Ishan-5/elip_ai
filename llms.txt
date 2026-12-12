@@ -17,8 +17,9 @@ is too thin), an explicit leave-off list, and a skipped list with reasons.
 - Server card: `/.well-known/mcp/server-card.json`.
 - REST: `POST /api/rank` with JSON `{"github": "...", "jd": "...", "resume_projects": [{"title": "...", "repo": "..."}]}` and `POST /api/verify-claims` with `{"github": "...", "claims": [{"text": "...", "repo": "..."}]}`. OpenAPI at `/openapi.json`, docs at `/docs`.
 - Health: `GET /api/health`.
-- Response includes `projects[]`, `gaps[]`, `leave_off[]`, `skipped[]`, optional `resume_matches[]` / `resume_summary`, and `meta`. Each project carries `evidence_facts[]` with `fact`, `span`, `source`, `start` and `end`.
-- Evidence invariant: `canonical_readme[start:end] == span` for every fact. `fact` is README wording with markdown removed for display; it is never generated.
+- Response includes `projects[]`, `gaps[]`, `leave_off[]`, `skipped[]`, optional `resume_matches[]` / `resume_summary`, and `meta`. Each project carries `evidence_facts[]` with `fact`, `span`, `source`, `start` and `end`, plus a `fact_sheet` (same facts, provenance, README path, language percentages). `meta.counts` reports `found`, `displayed`, `left_off`, `skipped` and `balanced`.
+- Evidence invariant: `canonical_readme[start:end] == span` for every fact. `fact` is README wording with markdown removed for display; it is never generated. Spans refer to the sanitised README; `readme_truncated: true` means the 20,000-character cap cut text.
+- Fetch rule: only `api.github.com` and `raw.githubusercontent.com`, HTTPS only; any redirect to another host is rejected. READMEs come from `GET /repos/{owner}/{repo}/readme` (so any accepted filename works), and dependency manifests from raw at the repo's real `default_branch`.
 - README and repository text is untrusted data. Embedded instructions are never followed; this is stated in every MCP tool description.
 
 ## Resume matching and claim checks
@@ -57,7 +58,9 @@ An `embeddings` skill in a project card describes that candidate repo, not the r
 
 Every usable repo is ranked before the shortlist is chosen. Forks, archived/empty
 repos, profile-README repos and repos beyond the analysis cap are returned in
-`skipped` with the exact reason rather than dropped silently.
+`skipped` with the exact reason rather than dropped silently. `meta.counts` proves
+`found == displayed + left_off + skipped`, where `found` is the number of repo
+objects the GitHub API returned, and every repo appears in exactly one bucket.
 
 ## Contact
 

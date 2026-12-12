@@ -126,6 +126,35 @@ class EvidenceFact(BaseModel):
     end: int
 
 
+class Provenance(BaseModel):
+    """Where the evidence came from and which revision it was read at."""
+
+    fetched_at: str = ""
+    default_branch: str = ""
+    head_sha: str = ""
+
+
+class FactSheet(BaseModel):
+    """Deterministic, citable sheet for one project.
+
+    Everything here is either metadata returned by the GitHub API or a verbatim
+    README span. There is no generated wording, so an agent can quote the sheet
+    without inventing anything.
+    """
+
+    repo: str
+    url: str
+    provenance: Provenance = Field(default_factory=Provenance)
+    readme_path: str = ""
+    readme_chars: int = 0
+    readme_truncated: bool = False
+    languages: dict[str, float] = Field(default_factory=dict)
+    facts: list[EvidenceFact] = Field(default_factory=list)
+    dependencies: list[str] = Field(default_factory=list)
+    evidence: list[str] = Field(default_factory=list)
+    metrics: list[str] = Field(default_factory=list)
+
+
 class ProjectCard(BaseModel):
     name: str
     url: str
@@ -141,6 +170,11 @@ class ProjectCard(BaseModel):
     stars: int = 0
     forks: int = 0
     readme_chars: int = 0
+    readme_truncated: bool = False
+    readme_path: str = ""
+    languages: dict[str, float] = Field(default_factory=dict)
+    provenance: Provenance = Field(default_factory=Provenance)
+    fact_sheet: FactSheet | None = None
     updated_at: str = ""
     has_demo: bool = False
     needs_readme: bool = False
@@ -169,6 +203,11 @@ class RankedProject(BaseModel):
     missing: list[str] = Field(default_factory=list)
     evidence: list[str] = Field(default_factory=list)
     evidence_facts: list[EvidenceFact] = Field(default_factory=list)
+    fact_sheet: FactSheet | None = None
+    provenance: Provenance = Field(default_factory=Provenance)
+    languages: dict[str, float] = Field(default_factory=dict)
+    readme_path: str = ""
+    readme_truncated: bool = False
     reason: str = ""
     needs_readme: bool = False
     weak_evidence: bool = False
@@ -191,6 +230,21 @@ class LeaveOffProject(BaseModel):
     needs_readme: bool = False
 
 
+class RankCounts(BaseModel):
+    """Every public repo the API returned lands in exactly one bucket.
+
+    `found` counts public repo objects returned across all pages, before any
+    filtering. `balanced` is the invariant: found == displayed + left_off +
+    skipped.
+    """
+
+    found: int = 0
+    displayed: int = 0
+    left_off: int = 0
+    skipped: int = 0
+    balanced: bool = True
+
+
 class RankMeta(BaseModel):
     embeddings_used: bool = False
     repos_found: int = 0
@@ -198,6 +252,7 @@ class RankMeta(BaseModel):
     projects_displayed: int = 0
     projects_left_off: int = 0
     repos_skipped: int = 0
+    counts: RankCounts = Field(default_factory=RankCounts)
     elapsed_ms: int = 0
     cache_hit: bool = False
     notes: list[str] = Field(default_factory=list)

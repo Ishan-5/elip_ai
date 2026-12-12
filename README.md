@@ -72,6 +72,24 @@ Two guardrails matter more than the weights:
 2. **Nothing disappears silently.** Forks, archived repos, empty repos, profile-README
    repos, and repos beyond the analysis cap all appear in `skipped` with the reason.
    Projects that are scored but should stay off the resume appear in `leave_off`.
+   `meta.counts` reports `found` (repos returned by the API) and the invariant
+   `found == displayed + left_off + skipped`, with every repo in exactly one bucket.
+
+GitHub fetch rules:
+
+- Only two hosts are ever contacted: `api.github.com` and `raw.githubusercontent.com`.
+  Requests must be HTTPS, redirects are followed hop by hop and rejected if they leave
+  those hosts, and URLs with credentials or non-standard ports are refused. Each
+  rejection has its own test in `tests/test_github.py`.
+- READMEs are resolved with `GET /repos/{owner}/{repo}/readme`, never by guessing a
+  filename, so `README.md`, `readme.rst`, `README.markdown` and nested variants all work.
+- The default branch comes from the repo payload. Dependency manifests
+  (`requirements.txt`, `pyproject.toml`, `package.json`) are fetched from
+  `raw.githubusercontent.com` at that branch; `HEAD` is never hardcoded.
+- Repo lists are paginated (`per_page=100`) until GitHub stops returning a full page, so
+  profiles with more than 100 repos are fully ingested.
+- Without `GITHUB_TOKEN` a profile that would need more than 50 API calls fails early
+  with `github_token_required` (HTTP 429) instead of running out of quota part-way.
 
 Evidence rules:
 
@@ -83,7 +101,12 @@ Evidence rules:
 - README text is treated as **untrusted input**. HTML comments, hidden elements,
   zero-width characters and control bytes are stripped before use, and embedded
   instructions are never followed. There is one canonical README per repo, and every
-  `evidence_fact` satisfies `canonical_readme[start:end] == span`.
+  `evidence_fact` satisfies `canonical_readme[start:end] == span`. Spans are measured
+  against that sanitised, capped README, not the raw file; `readme_truncated: true`
+  means the 20,000-character cap cut text.
+- Every project also carries a `fact_sheet`: the same facts plus provenance
+  (`fetched_at`, `default_branch`, `head_sha`), the README path, language percentages
+  and dependency evidence. It is a citation sheet, not generated wording.
 - Evidence facts are **not generated**. `fact` is README wording with markdown markers
   removed for display; `span` is the raw substring. Attribution conflicts
   ("does not import or depend on…", "consumes over HTTP", "demo only"), promises and
@@ -234,8 +257,9 @@ Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
   dead the moment you rotate it.
 - Per-IP rate limiting (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_PER_DAY`), a JD length cap
   (`MAX_JD_CHARS`), and a response cache keyed on `(username, normalised JD)`.
-- One cold run makes 2 GitHub API calls (profile + repo list). READMEs and dependency
-  files come from `raw.githubusercontent.com`, outside the API rate limit.
+- A cold run makes 1 profile call + one repo-list call per 100 repos, then 3 API calls
+  per analysed repo (`/readme`, `/languages`, `/branches/{default_branch}`); dependency
+  manifests come from `raw.githubusercontent.com`, outside the API rate limit.
 - Unauthenticated GitHub API = 60 req/hr. Add `GITHUB_TOKEN` (public read only ->
   5,000/hr). On a shared cloud IP a token is effectively required.
 - Resume and claim text is never logged, cached or written to disk; cache keys contain

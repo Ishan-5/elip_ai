@@ -1,19 +1,28 @@
 """GitHub REST ingestion: profile -> repos -> READMEs + dependency manifests.
 
-Only two calls hit the core GitHub API (profile + repo list); READMEs and
-dependency files come from ``raw.githubusercontent.com``, which is not part of
-that rate limit. We deliberately return *all* usable repos and let the ranker
-decide what matters. An earlier version truncated by recency/stars first, which
-silently dropped great-but-old repos (the RAG stress-test framework).
+Every request goes through a two-host allowlist (``api.github.com`` and
+``raw.githubusercontent.com``), HTTPS only, with redirects validated hop by hop.
+Repo pages are paginated past the 100-item page size, and an unauthenticated
+caller gets a clear error before a large profile burns the 60/hour quota.
+
+READMEs are found with ``GET /repos/{owner}/{repo}/readme`` rather than by
+guessing a filename, so ``README.md``, ``readme.rst`` and other accepted names
+all work. Dependency manifests come from ``raw.githubusercontent.com`` at the
+repo's actual default branch. We deliberately return *all* usable repos and let
+the ranker decide what matters: an earlier version truncated by recency/stars
+first, which silently dropped great-but-old repos.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import math
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
@@ -21,11 +30,30 @@ from .config import settings
 
 API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
+ALLOWED_HOSTS = frozenset({"api.github.com", "raw.githubusercontent.com"})
 DEPENDENCY_PATHS = ("requirements.txt", "pyproject.toml", "package.json")
+MAX_REDIRECTS = 3
+MAX_REPO_PAGES = 20
+# Unauthenticated GitHub allows 60 requests/hour. Leave headroom for profile and
+# page calls, plus a retry or two, before refusing a large profile.
+TOKENLESS_API_BUDGET = 50
+# /readme + /languages + default-branch commit for every analysed repo.
+API_CALLS_PER_REPO = 3
 
 
 class GithubError(Exception):
-    """User-facing GitHub problem (bad user, rate limit, network)."""
+    """User-facing GitHub problem with a stable machine-readable code."""
+
+    code = "github_error"
+
+    def __init__(self, message: str, code: str | None = None):
+        super().__init__(message)
+        if code:
+            self.code = code
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def parse_username(raw: str) -> str:
@@ -58,9 +86,15 @@ class Repo:
     fork: bool = False
     archived: bool = False
     updated_at: str = ""
+    default_branch: str = ""
     readme: str = ""
+    readme_path: str = ""
+    readme_truncated: bool = False
     dependency_files: dict[str, str] = field(default_factory=dict)
     dependencies: list[str] = field(default_factory=list)
+    languages: dict[str, float] = field(default_factory=dict)
+    head_sha: str = ""
+    fetched_at: str = ""
 
 
 @dataclass
@@ -72,6 +106,8 @@ class Profile:
     public_repos: int
     followers: int
     html_url: str
+    repos_returned: int = 0
+    fetched_at: str = ""
 
 
 @dataclass
@@ -82,6 +118,9 @@ class Skipped:
 
 
 _cache: dict[str, tuple[float, object]] = {}
+
+# Tests inject an httpx.MockTransport here. Production leaves it as None.
+_transport: httpx.AsyncBaseTransport | None = None
 
 
 def _cache_get(key: str):
@@ -104,10 +143,71 @@ def _cache_set(key: str, value) -> None:
             _cache.pop(k, None)
 
 
-def _headers(raw: bool = False) -> dict[str, str]:
+def clear_cache() -> None:
+    _cache.clear()
+
+
+def _client(timeout: float | None = None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=timeout or settings.request_timeout_seconds,
+        transport=_transport,
+    )
+
+
+def validate_url(url: str) -> str:
+    """Reject anything that is not HTTPS on one of the two allowed hosts."""
+    parts = urlsplit(url)
+    if parts.scheme != "https":
+        raise GithubError(
+            f"Refused a non-HTTPS URL ({parts.scheme or 'no scheme'}); only HTTPS is allowed.",
+            "insecure_url",
+        )
+    if parts.username or parts.password:
+        raise GithubError("Refused a URL containing credentials.", "host_not_allowed")
+    host = (parts.hostname or "").lower()
+    if host not in ALLOWED_HOSTS:
+        raise GithubError(
+            f"Refused to fetch from {host or 'an unknown host'}; only "
+            "api.github.com and raw.githubusercontent.com are allowed.",
+            "host_not_allowed",
+        )
+    if parts.port not in (None, 443):
+        raise GithubError("Refused a non-standard HTTPS port.", "host_not_allowed")
+    return url
+
+
+async def _get(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    params: dict | None = None,
+) -> httpx.Response:
+    """GET with the allowlist applied to the first URL and every redirect hop."""
+    current = validate_url(url)
+    for _ in range(MAX_REDIRECTS + 1):
+        resp = await client.get(
+            current, headers=headers, params=params, follow_redirects=False
+        )
+        params = None
+        if resp.is_redirect:
+            location = resp.headers.get("location", "")
+            if not location:
+                raise GithubError(
+                    "GitHub returned a redirect without a location.", "bad_redirect"
+                )
+            target = urljoin(current, location)
+            validate_url(target)
+            current = target
+            continue
+        return resp
+    raise GithubError("Too many redirects while fetching GitHub data.", "too_many_redirects")
+
+
+def _headers() -> dict[str, str]:
     headers = {
-        "User-Agent": "reporank/1.1 (+https://github.com)",
-        "Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json",
+        "User-Agent": "reporank/2.0 (+https://github.com)",
+        "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
     if settings.github_token:
@@ -116,19 +216,41 @@ def _headers(raw: bool = False) -> dict[str, str]:
 
 
 def _raise_for_github(resp: httpx.Response) -> None:
+    if resp.status_code == 401:
+        raise GithubError(
+            "GitHub rejected GITHUB_TOKEN. Check that the token is valid and has "
+            "public read access.",
+            "github_auth_failed",
+        )
     if resp.status_code == 404:
-        raise GithubError("GitHub profile or repo not found (is it public?).")
+        raise GithubError(
+            "GitHub profile or repo not found (is it public?).", "github_not_found"
+        )
     if resp.status_code in (403, 429):
         reset = resp.headers.get("x-ratelimit-reset")
         when = ""
         if reset and reset.isdigit():
             when = datetime.fromtimestamp(int(reset)).strftime(" (resets %H:%M local time)")
+        body = (resp.text or "").lower()
+        if (
+            resp.status_code == 429
+            or resp.headers.get("x-ratelimit-remaining") == "0"
+            or "rate limit" in body
+        ):
+            raise GithubError(
+                "GitHub API rate limit hit. Unauthenticated requests are capped at "
+                f"60/hour, so large profiles cannot be ingested without a token. Add "
+                f"GITHUB_TOKEN to .env for 5,000/hour{when}.",
+                "github_rate_limited",
+            )
         raise GithubError(
-            "GitHub API rate limit hit - it is 60 requests/hour without a token. "
-            f"Add GITHUB_TOKEN to .env to get 5,000/hour{when}."
+            "GitHub refused the request (403). Check the token's public read access.",
+            "github_forbidden",
         )
     if resp.status_code >= 400:
-        raise GithubError(f"GitHub API error {resp.status_code}.")
+        raise GithubError(
+            f"GitHub API error {resp.status_code}.", "github_upstream_error"
+        )
 
 
 def _sort_key(r: Repo) -> float:
@@ -141,6 +263,39 @@ def _sort_key(r: Repo) -> float:
         recency = 0.3
     popularity = math.log1p(r.stars) / math.log1p(500)
     return 0.6 * popularity + 0.4 * recency
+
+
+def _repo_params(page: int) -> dict:
+    return {
+        "per_page": 100,
+        "page": page,
+        "sort": "pushed",
+        "type": "owner",
+    }
+
+
+async def _fetch_repo_pages(client: httpx.AsyncClient, username: str) -> tuple[list[dict], int]:
+    """Read every page, not just the first 100 repos."""
+    items: list[dict] = []
+    pages = 0
+    page = 1
+    while page <= MAX_REPO_PAGES:
+        resp = await _get(
+            client,
+            f"{API}/users/{username}/repos",
+            headers=_headers(),
+            params=_repo_params(page),
+        )
+        _raise_for_github(resp)
+        batch = resp.json()
+        pages += 1
+        if not isinstance(batch, list):
+            raise GithubError("GitHub returned an unexpected repo payload.", "github_upstream_error")
+        items.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    return items, pages
 
 
 async def fetch_profile_bundle(
@@ -156,23 +311,25 @@ async def fetch_profile_bundle(
     if cached is not None:
         return cached  # type: ignore[return-value]
 
+    fetched_at = _now()
     try:
-        async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
-            prof_resp, repos_resp = await asyncio.gather(
-                client.get(f"{API}/users/{username}", headers=_headers()),
-                client.get(
-                    f"{API}/users/{username}/repos",
-                    headers=_headers(),
-                    params={"per_page": 100, "sort": "pushed", "type": "owner"},
-                ),
-            )
+        async with _client() as client:
+            prof_resp = await _get(client, f"{API}/users/{username}", headers=_headers())
+            _raise_for_github(prof_resp)
+            raw_items, pages = await _fetch_repo_pages(client, username)
     except httpx.HTTPError as exc:
-        raise GithubError(f"Could not reach GitHub: {exc.__class__.__name__}.") from exc
-
-    _raise_for_github(prof_resp)
-    _raise_for_github(repos_resp)
+        raise GithubError(
+            f"Could not reach GitHub: {exc.__class__.__name__}.", "github_unreachable"
+        ) from exc
 
     u = prof_resp.json()
+    # The public listing only returns public repos. Never name or read a private
+    # one if a token ever changes that behaviour.
+    public_items = [
+        r
+        for r in raw_items
+        if not r.get("private") and r.get("visibility") in (None, "public")
+    ]
     profile = Profile(
         username=u.get("login", username),
         name=u.get("name") or "",
@@ -181,15 +338,13 @@ async def fetch_profile_bundle(
         public_repos=u.get("public_repos", 0),
         followers=u.get("followers", 0),
         html_url=u.get("html_url") or f"https://github.com/{username}",
+        repos_returned=len(public_items),
+        fetched_at=fetched_at,
     )
 
     repos: list[Repo] = []
     skipped: list[Skipped] = []
-    for r in repos_resp.json():
-        # Defense in depth: /users/{username}/repos is the public listing, but never
-        # read or even name a private repo if a token ever changes that behaviour.
-        if r.get("private") or r.get("visibility") not in (None, "public"):
-            continue
+    for r in public_items:
         name = r.get("name", "")
         url = r.get("html_url", "")
         reason = ""
@@ -219,13 +374,34 @@ async def fetch_profile_bundle(
                 fork=bool(r.get("fork")),
                 archived=bool(r.get("archived")),
                 updated_at=r.get("pushed_at") or r.get("updated_at") or "",
+                default_branch=r.get("default_branch") or "",
+                fetched_at=fetched_at,
             )
         )
+
+    _check_tokenless_budget(len(repos), pages)
 
     repos.sort(key=_sort_key, reverse=True)
     result = (profile, repos, skipped)
     _cache_set(f"bundle:{username.lower()}", result)
     return result
+
+
+def _check_tokenless_budget(repo_count: int, pages: int) -> None:
+    """Fail loudly before a large profile exhausts the 60/hour limit."""
+    if settings.github_token:
+        return
+    analyzed = min(repo_count, settings.max_analyze)
+    needed = 1 + pages + analyzed * API_CALLS_PER_REPO
+    if needed > TOKENLESS_API_BUDGET:
+        raise GithubError(
+            f"This profile needs about {needed} GitHub API calls ({pages} repo page(s) + "
+            f"README, languages and default-branch commit for {analyzed} repos). Without "
+            "GITHUB_TOKEN the API allows 60 requests/hour, so a profile this large would "
+            "fail part-way through. Add GITHUB_TOKEN to .env (public read only) or lower "
+            "MAX_ANALYZE.",
+            "github_token_required",
+        )
 
 
 async def fetch_profile_and_repos(username: str) -> tuple[Profile, list[Repo]]:
@@ -234,48 +410,107 @@ async def fetch_profile_and_repos(username: str) -> tuple[Profile, list[Repo]]:
     return profile, repos
 
 
-async def fetch_readme(owner: str, repo: str) -> str:
-    """READMEs come from raw.githubusercontent.com, which is not part of the
-    core API rate limit (the API allows only 60/hr unauthenticated)."""
-    key = f"readme:{owner.lower()}/{repo.lower()}"
-    cached = _cache_get(key)
-    if cached is not None:
-        return cached  # type: ignore[return-value]
-    text = ""
+def _filename_from_disposition(value: str) -> str:
+    match = re.search(r"filename\*?=(?:UTF-8''|\")?([^\";]+)", value or "", re.I)
+    return match.group(1).strip() if match else ""
+
+
+def _json_body(resp: httpx.Response) -> dict:
+    """JSON metadata only; ``application/vnd.github.raw+json`` is raw content."""
+    ctype = (resp.headers.get("content-type") or "").lower()
+    if "json" not in ctype or "raw" in ctype:
+        return {}
     try:
-        async with httpx.AsyncClient(
-            timeout=settings.readme_timeout_seconds, follow_redirects=True
-        ) as client:
-            for filename in ("README.md", "readme.md", "README.MD", "Readme.md"):
-                resp = await client.get(f"{RAW}/{owner}/{repo}/HEAD/{filename}")
-                if resp.status_code == 200 and resp.text.strip():
-                    text = resp.text
-                    break
-    except httpx.HTTPError:
-        text = ""
-    if len(text) > 20_000:
-        text = text[:20_000]
-    _cache_set(key, text)
-    return text
+        data = resp.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
-async def fetch_dependency_files(owner: str, repo: str) -> dict[str, str]:
-    """Fetch small dependency manifests from raw.githubusercontent.com."""
-    key = f"deps:{owner.lower()}/{repo.lower()}"
+def _decode_readme(resp: httpx.Response) -> tuple[str, str]:
+    """Return (text, path) for either raw content or JSON metadata."""
+    data = _json_body(resp)
+    if data:
+        path = data.get("name") or data.get("path") or ""
+        encoded = data.get("content") or ""
+        if encoded:
+            try:
+                return base64.b64decode(encoded).decode("utf-8", "replace"), path
+            except (binascii.Error, ValueError):
+                return "", path
+        return "", path
+    return resp.text, _filename_from_disposition(resp.headers.get("content-disposition", ""))
+
+
+async def fetch_readme(owner: str, repo: str, branch: str = "") -> tuple[str, str]:
+    """Find the README with the API endpoint, never a hardcoded filename.
+
+    ``GET /repos/{owner}/{repo}/readme`` resolves ``README.md``, ``readme.rst``
+    and every other accepted name. Returns ``(text, path)``; 404 is "no README".
+    """
+    key = f"readme:{owner.lower()}/{repo.lower()}:{branch}"
     cached = _cache_get(key)
     if cached is not None:
         return cached  # type: ignore[return-value]
+
+    text = ""
+    path = ""
+    url = f"{API}/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/readme"
+    try:
+        async with _client(settings.readme_timeout_seconds) as client:
+            resp = await _get(
+                client,
+                url,
+                headers=_headers(),
+                params={"ref": branch} if branch else None,
+            )
+            if resp.status_code == 404:
+                text, path = "", ""
+            else:
+                _raise_for_github(resp)
+                text, path = _decode_readme(resp)
+                if not text:
+                    # Metadata can omit inline content for very large files; the
+                    # download_url is still on the raw host and passes the allowlist.
+                    download = _json_body(resp).get("download_url", "")
+                    if download:
+                        dl = await _get(client, download, headers=_headers())
+                        if dl.status_code != 404:
+                            _raise_for_github(dl)
+                            text = dl.text
+    except httpx.HTTPError:
+        text, path = "", ""
+    _cache_set(key, (text, path))
+    return text, path
+
+
+async def fetch_dependency_files(owner: str, repo: str, branch: str = "") -> dict[str, str]:
+    """Fetch small dependency manifests from raw.githubusercontent.com."""
+    key = f"deps:{owner.lower()}/{repo.lower()}:{branch}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached  # type: ignore[return-value]
+    if not branch:
+        return {}
 
     files: dict[str, str] = {}
     try:
-        async with httpx.AsyncClient(
-            timeout=settings.readme_timeout_seconds, follow_redirects=True
-        ) as client:
+        async with _client(settings.readme_timeout_seconds) as client:
             responses = await asyncio.gather(
-                *(client.get(f"{RAW}/{owner}/{repo}/HEAD/{path}") for path in DEPENDENCY_PATHS),
+                *(
+                    _get(
+                        client,
+                        f"{RAW}/{quote(owner, safe='')}/{quote(repo, safe='')}/"
+                        f"{quote(branch, safe='/')}/{quote(path)}",
+                        headers=_headers(),
+                    )
+                    for path in DEPENDENCY_PATHS
+                ),
                 return_exceptions=True,
             )
         for path, resp in zip(DEPENDENCY_PATHS, responses):
+            if isinstance(resp, GithubError):
+                raise resp
             if isinstance(resp, httpx.Response) and resp.status_code == 200 and resp.text.strip():
                 files[path] = resp.text[:20_000]
     except httpx.HTTPError:
@@ -284,18 +519,86 @@ async def fetch_dependency_files(owner: str, repo: str) -> dict[str, str]:
     return files
 
 
+async def fetch_languages(owner: str, repo: str) -> dict[str, float]:
+    """Language byte counts -> percentages, top 8 plus an aggregated Other."""
+    key = f"languages:{owner.lower()}/{repo.lower()}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached  # type: ignore[return-value]
+    url = f"{API}/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/languages"
+    try:
+        async with _client() as client:
+            resp = await _get(client, url, headers=_headers())
+        if resp.status_code == 404:
+            _cache_set(key, {})
+            return {}
+        _raise_for_github(resp)
+        data = resp.json()
+    except httpx.HTTPError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    values = {str(k): float(v) for k, v in data.items() if isinstance(v, (int, float)) and v > 0}
+    total = sum(values.values())
+    out: dict[str, float] = {}
+    if total:
+        ordered = sorted(values.items(), key=lambda kv: (-kv[1], kv[0]))
+        top = ordered[:8]
+        for name, value in top:
+            out[name] = round(value * 100.0 / total, 1)
+        rest = sum(value for _, value in ordered[8:])
+        if rest:
+            out["Other"] = round(rest * 100.0 / total, 1)
+    _cache_set(key, out)
+    return out
+
+
+async def fetch_head_sha(owner: str, repo: str, branch: str) -> str:
+    """Commit SHA at the tip of the default branch (provenance, not content)."""
+    if not branch:
+        return ""
+    key = f"sha:{owner.lower()}/{repo.lower()}:{branch}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached  # type: ignore[return-value]
+    url = (
+        f"{API}/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/"
+        f"branches/{quote(branch, safe='')}"
+    )
+    try:
+        async with _client() as client:
+            resp = await _get(client, url, headers=_headers())
+        if resp.status_code == 404:
+            _cache_set(key, "")
+            return ""
+        _raise_for_github(resp)
+        sha = (resp.json().get("commit") or {}).get("sha") or ""
+    except httpx.HTTPError:
+        sha = ""
+    _cache_set(key, sha)
+    return sha
+
+
 async def attach_evidence(username: str, repos: list[Repo]) -> None:
-    """Fetch README + dependency manifests for every repo, concurrently."""
+    """Fetch README + dependency manifests + languages + head SHA concurrently."""
     sem = asyncio.Semaphore(settings.readme_concurrency)
 
     async def one(repo: Repo) -> None:
         async with sem:
-            readme, deps = await asyncio.gather(
-                fetch_readme(username, repo.name),
-                fetch_dependency_files(username, repo.name),
+            readme, path = await fetch_readme(
+                username, repo.name, repo.default_branch
+            )
+            deps, languages, sha = await asyncio.gather(
+                fetch_dependency_files(username, repo.name, repo.default_branch),
+                fetch_languages(username, repo.name),
+                fetch_head_sha(username, repo.name, repo.default_branch),
             )
             repo.readme = readme
+            repo.readme_path = path
             repo.dependency_files = deps
+            repo.languages = languages
+            repo.head_sha = sha
+            repo.fetched_at = _now()
 
     await asyncio.gather(*(one(r) for r in repos))
 

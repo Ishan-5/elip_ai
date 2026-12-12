@@ -7,7 +7,7 @@ usable public repos) and the real Elip JD.
 | # | Finding | Fix | Test |
 |---|---|---|---|
 | 1 | Repos were popularity/recency-truncated **before** scoring, so `rag-stress-tester` (0 stars) was cut at index 14 and never ranked. | `service.py` scores every usable repo, then selects the shortlist. `github.py` returns all usable repos; `max_analyze` is an explicit cap reported in `skipped`. | `test_relevant_rag_repo_is_not_dropped_for_low_stars` |
-| 2 | Dropped repos vanished silently. | `fetch_profile_bundle` returns `Skipped` records; `service.py` merges cap overflows and exposes `skipped[]` with a reason. | covered by live check + response contract; leave-off reasons test |
+| 2 | Dropped repos vanished silently. | `fetch_profile_bundle` returns `Skipped` records; `service.py` merges cap overflows and exposes `skipped[]` with a reason, plus `meta.counts`. | `test_every_returned_repo_lands_in_exactly_one_bucket`, `test_private_repos_are_never_named_or_counted` |
 | 3 | No "leave off" guidance. | `rank.py::leave_off_projects` returns excluded projects, scores and reasons; UI/Markdown render them. | `test_leave_off_explains_every_excluded_project` |
 | 4 | A filler line like `Built with python.` could become a project fact. | `extract.py` rejects setup prose, filler, imperatives and dangling text before a span becomes an `EvidenceFact`. | `test_no_built_with_python_evidence_fact` |
 | 5 | No fallback when evidence is thin. | `ProjectCard.needs_readme` / `weak_evidence`; the extractor returns fewer/no facts; UI says "add a README". | `test_leave_off_explains_every_excluded_project`, live `needs README` entries |
@@ -20,11 +20,63 @@ usable public repos) and the real Elip JD.
 | 11 | README text is untrusted input. | `app/text.py` strips HTML comments, hidden elements, zero-width characters and control bytes; embedded instructions are never followed. One canonical README per repo, and `canonical_readme[start:end] == span` is enforced. Raw README is `exclude=True` on the wire model. | `test_evidence_facts.py`, response assertion (`readme` not serialised) |
 | 12 | Leaked provider key + no abuse controls. | Provider configuration removed from code, `.env.example` and `render.yaml`; `.env` gitignored/`dockerignore`d; `scripts/scan_secrets.py` in CI; per-IP minute/day limits, JD cap and response cache. | secret scan |
 | 13 | README promises/TODOs could become facts ("I will submit the actual result soon."). | `grounding.placeholder_text`, `setup_prose`, `dangling_text`; tutorial prose and config lines rejected. | `test_readme_promises_never_become_summary_or_evidence_facts` |
-| 15 | Counts did not reconcile: 29 analyzed but 12 displayed + 16 left off = 28. | `leave_off_projects` no longer truncates; `meta` exposes `projects_left_off` and `repos_skipped`; `service.py` records a `COUNT MISMATCH` note if `displayed + left_off != analyzed`. | `test_every_analyzed_repo_is_displayed_or_left_off` |
+| 15 | Counts did not reconcile: 29 analyzed but 12 displayed + 16 left off = 28. | `leave_off_projects` no longer truncates; `meta.counts` reports `found = displayed + left_off + skipped`, where `found` is the API-returned repo count. | `test_every_analyzed_repo_is_displayed_or_left_off`, `test_every_returned_repo_lands_in_exactly_one_bucket` |
 | 16 | The pitch could read as private-repo access or semantic search. | Docs, UI and `llms.txt` state **public repos only** (a token only lifts the rate limit) and **lexical TF-IDF, no embedding model** (`meta.embeddings_used` is always false). `github.py` also drops any `private`/internal entry defensively. | manual copy check + README table |
 | 17 | Resume matching could guess between repos or treat an incomplete list as "missing". | Match by repo hint or exact/near-exact title only (`&` == `and`, hyphen/underscore/camelCase equal). `ResumeMatch.status` is `matched`/`missing`/`ambiguous`/`unmatched`; ambiguous returns candidates; `missing` needs a failed repo hint or `resume_complete=true`. Resume bullet text is never inspected. | `test_ambiguous_mapping_returns_candidates_without_guessing`, `test_complete_resume_list_upgrades_no_match_to_missing`, `test_bullet_prose_cannot_steer_matching` |
 | 18 | Resume and claim text are personal, untrusted input. | Requests with resume/claim text bypass the response cache; input is length-capped and returns 422 before GitHub; claim text is never logged, cached or written to disk. | `test_overlong_resume_bullet_is_422_before_github`, `test_overlong_claim_is_422_before_github`, `test_injected_instruction_is_data_not_an_instruction` |
 | 19 | Claim checks could hallucinate "false" or support unsourced numbers. | Deterministic extraction and normalisation (`3.86x` == `3.86×`, `~50%` == `50%`, `2,588` == `2588`); 5% relative is supported with a note; `contradicted` only for the same metric with a materially different number or an explicit README negation; every verdict carries verbatim spans. | `tests/test_claims.py` (including the span-substring invariant) |
+| 20 | README discovery assumed one hardcoded filename, so `readme.rst`, `README.markdown` and nested names were missed. | `github.py::fetch_readme` calls `GET /repos/{owner}/{repo}/readme` and decodes raw or JSON responses. | `test_readme_endpoint_resolves_name_variants`, `test_readme_raw_response_keeps_disposition_filename` |
+| 21 | Fetching followed redirects anywhere and allowed plain HTTP. | `validate_url` + `_get` enforce HTTPS and the two-host allowlist on the first request and every redirect hop; credentials and non-443 ports are rejected. | `test_allowlist_rejects_*`, `test_redirect_to_another_host_is_rejected`, `test_redirect_to_http_is_rejected` |
+| 22 | Dependency files were fetched from a hardcoded `HEAD` path. | `default_branch` comes from the repo payload; `fetch_dependency_files` uses it for `raw.githubusercontent.com`. | `test_dependency_files_use_the_default_branch`, `test_attach_evidence_records_provenance` |
+| 23 | Only the first 100 repos were read. | `_fetch_repo_pages` paginates `per_page=100` until a short page; `profile.repos_returned` counts every public repo object. | `test_pagination_reads_past_one_hundred_repos` |
+| 24 | No provenance, languages or citation sheet, so an agent could quote without a revision. | `Provenance` (`fetched_at`, `default_branch`, `head_sha`), `/languages` percentages and a per-project `fact_sheet` that repeats the same verbatim facts. | `test_attach_evidence_records_provenance`, `test_languages_are_percentages_with_other_bucket`, `test_fact_sheet_repeats_the_card_without_new_wording` |
+| 25 | The 20k README cap was invisible; spans could be mistaken for raw-file offsets. | `canonicalize_readme_meta` reports `truncated`; `readme_truncated` is on the card and fact sheet; spans stay relative to the capped canonical README. | `test_truncation_is_reported_only_when_the_cap_cuts_text`, `test_spans_survive_truncation_and_are_relative_to_the_capped_readme` |
+| 26 | A large profile without a token failed mid-run with a generic GitHub error. | `_check_tokenless_budget` estimates calls and raises `github_token_required`; FastAPI maps it to HTTP 429 with a clear message. | `test_tokenless_large_profile_fails_with_a_clear_code`, `test_tokenless_small_profile_is_allowed`, `test_missing_token_maps_to_a_clear_429` |
+| 27 | Counts could drift between the API, displayed and skipped buckets. | `RankCounts` reports `found = displayed + left_off + skipped`; duplicate bucket membership adds a mismatch note. | `test_every_returned_repo_lands_in_exactly_one_bucket` |
+
+## Tests removed with the LLM path (v2 Step 1)
+
+These tests covered the deleted generator, judge and judge-eval code. Each line gives
+the reason it was removed and the surviving test that keeps whatever behaviour still
+matters. Where nothing survives, the whole mechanism (prompt, API key, JSON retry,
+cost estimate) was removed by design.
+
+**`tests/test_bullets.py`**
+
+- `test_template_bullets_rejects_meta_commentary` - bullet drafting removed; facts are verbatim spans. Replaced by `test_facts_are_source_wording_not_generated`.
+- `test_template_bullets_uses_summary_and_highlight` - no generated composition. Replaced by `test_span_offsets_match_the_canonical_readme`.
+- `test_template_bullets_never_emits_filler_or_metric_only` - filler rule moved into fact extraction. Replaced by `test_no_built_with_python_evidence_fact`.
+- `test_marketing_prose_is_not_a_bullet` - marketing filter kept in `extract._usable_highlight`. Replaced by `test_marketing_prose_never_becomes_a_fact` (added in Step 2).
+- `test_no_evidence_means_no_bullets` - thin evidence now returns no facts and sets `needs_readme`. Replaced by `test_thin_readme_yields_no_facts_and_flags_needs_readme` (added in Step 2).
+- `test_filler_is_rejected` - same rule now guards evidence facts. Replaced by `test_no_built_with_python_evidence_fact`.
+- `test_llm_bullet_validation` - deleted with `app/llm.py`. Replaced by `test_facts_are_source_wording_not_generated`.
+- `test_llm_bullet_rejects_invented_numbers` - facts are spans, so generated numbers cannot exist. Replaced by `test_span_offsets_match_the_canonical_readme`.
+
+**`tests/test_claim_judge.py`**
+
+- `test_supported_llm_verdict_requires_an_exact_readme_span` - judge removed; deterministic spans come from the README. Replaced by `test_tool_supported_by_readme`, `test_every_span_is_a_verbatim_substring_across_verdicts`.
+- `test_fabricated_span_is_rejected_and_stays_not_evidenced` - no generator can fabricate a span. Replaced by `test_every_span_is_a_verbatim_substring_across_verdicts`.
+- `test_llm_contradicted_with_a_fabricated_span_is_rejected` - same span invariant. Replaced by `test_every_span_is_a_verbatim_substring_across_verdicts`.
+- `test_llm_contradicted_with_a_valid_readme_span_is_accepted` - deterministic contradiction path remains. Replaced by `test_explicit_readme_negation_is_contradicted`.
+- `test_llm_never_overrides_a_deterministic_contradiction` - the deterministic verdict is now the only verdict. Replaced by `test_same_metric_with_materially_different_number_is_contradicted`.
+- `test_llm_is_not_called_for_a_deterministic_support` - there is no judge to call. Replaced by `test_tool_supported_by_readme`.
+- `test_bad_json_is_retried_once` - JSON parsing/retry existed only for the judge; no equivalent remains.
+- `test_disk_cache_avoids_a_second_call_and_never_stores_the_claim` - no judge cache exists; personal-data rule remains. Replaced by `test_claim_text_never_reaches_logs_or_disk`.
+- `test_no_api_key_skips_the_judge` - no provider key path exists. Replaced by `scripts/scan_secrets.py` and `test_missing_token_maps_to_a_clear_429` (GitHub token only).
+- `test_chunks_are_delimited_untrusted_data_in_the_prompt` - prompts removed; untrusted-text handling remains. Replaced by `test_hidden_and_injected_text_never_becomes_a_fact`.
+- `test_retrieval_returns_at_most_three_chunks_with_the_relevant_one_first` - chunk selection only existed to build judge prompts; no equivalent remains.
+- `test_prompt_uses_xml_escaping_for_injected_delimiters` - prompt construction removed; instruction detection remains. Replaced by `test_instruction_like_text_is_detected_but_never_followed`.
+- `test_outcome_is_a_plain_dataclass` - judge outcome type removed; `ClaimVerdict` is the response model. Replaced by `tests/test_claims.py`.
+
+**`tests/test_claim_eval.py`**
+
+- `test_load_rows_reads_synthetic_csv` - judge-eval CSV loader removed; there is no judge to evaluate.
+- `test_load_rows_rejects_a_bad_expected_verdict` - same removed loader; no judge verdict labels remain.
+- `test_summarize_computes_the_two_dangerous_error_rates` - judge error-rate summary removed. Verdict semantics covered by `test_every_span_is_a_verbatim_substring_across_verdicts`.
+- `test_summarize_handles_an_all_supported_label_set` - same removed summary; no judge label sets remain.
+- `test_summarize_rejects_mismatched_lengths` - same removed summary; no judge label sets remain.
+- `test_estimate_cost_is_zero_when_prices_are_unset` - provider pricing removed with the LLM path.
+- `test_estimate_cost_uses_per_million_prices` - provider pricing removed with the LLM path.
 
 ## Honest limitations
 
