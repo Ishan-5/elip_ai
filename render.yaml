@@ -4,9 +4,6 @@ services:
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
-    # Render sets PORT (default 10000); override the Dockerfile CMD so the
-    # container listens on the port Render forwards traffic to.
-    dockerCommand: '/bin/sh -c "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}"'
     healthCheckPath: /v1/health
     envVars:
       - key: GITHUB_TOKEN
