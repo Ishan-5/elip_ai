@@ -33,6 +33,9 @@ RepoRank is deliberately small and deterministic. These are the things it does
   only; stripping never moves offsets.
 - A repo with a thin, boilerplate or image-only README gets few facts. That is a
   correct result, not a parser failure; the review output says so.
+- Facts are sentence spans, not summaries. Link-heavy or badly wrapped prose can
+  yield a clipped fragment (for example a URL tail). It is still a verbatim span
+  of the README, so it can be checked, but treat ugly fragments as low signal.
 
 ## Repos and fetching
 
