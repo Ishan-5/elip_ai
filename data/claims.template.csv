@@ -1,0 +1,5 @@
+﻿claim,repo,expected_verdict
+"Built a retrieval service that cut p95 latency by 62%",demo-service,supported
+"Built a retrieval service that cut p95 latency by 131%",demo-service,contradicted
+"Contributed to a documentation website",demo-service,not_evidenced
+"Used FastAPI and PostgreSQL for the API",demo-service,supported

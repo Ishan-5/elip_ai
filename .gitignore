@@ -12,4 +12,6 @@ build/
 Thumbs.db
 .e2e.json
 # Local resume fixtures are personal data; never commit or ship them.
-data/
+# The only exception is the synthetic claims format template.
+data/*
+!data/claims.template.csv
