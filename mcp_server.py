@@ -74,7 +74,7 @@ async def rank_projects_for_jd(
     try:
         result = await rank_for_jd(github, jd, parsed, resume_complete)
     except GithubError as exc:
-        return json.dumps({"error": str(exc)})
+        return json.dumps(exc.as_dict())
     data = result.model_dump()
     data["projects"] = data["projects"][: max(1, min(top_n, 20))]
     return json.dumps(data, ensure_ascii=False, indent=2)
@@ -100,7 +100,7 @@ async def verify_claims(github: str, claims: list[dict]) -> str:
     try:
         result = await verify_claims_for_profile(github, parsed)
     except GithubError as exc:
-        return json.dumps({"error": str(exc)})
+        return json.dumps(exc.as_dict())
     return json.dumps(result.model_dump(), ensure_ascii=False, indent=2)
 
 
@@ -117,7 +117,7 @@ async def get_github_projects(github: str, limit: int = 20) -> str:
     try:
         profile, cards = await analyze_github(github)
     except GithubError as exc:
-        return json.dumps({"error": str(exc)})
+        return json.dumps(exc.as_dict())
     return json.dumps(
         {
             "profile": profile.model_dump(),

@@ -322,6 +322,95 @@ def test_forbidden_without_a_rate_limit_is_not_mislabelled(monkeypatch):
     assert exc.value.code == "github_forbidden"
 
 
+def test_429_retry_after_is_machine_readable(monkeypatch):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429, text='{"message": "slow down"}', headers={"retry-after": "42"}
+        )
+
+    _use_transport(monkeypatch, handler)
+    with pytest.raises(GithubError) as exc:
+        _run(github.fetch_profile_bundle("octocat"))
+    assert exc.value.code == "github_rate_limited"
+    assert exc.value.retry_after == 42
+    payload = exc.value.as_dict()
+    assert payload["retry_after"] == 42
+    assert payload["retryable"] is True
+
+
+def test_secondary_limit_403_with_retry_after_is_a_rate_limit(monkeypatch):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            text='{"message": "You have exceeded a secondary rate limit"}',
+            headers={"retry-after": "7", "x-ratelimit-remaining": "4999"},
+        )
+
+    _use_transport(monkeypatch, handler)
+    with pytest.raises(GithubError) as exc:
+        _run(github.fetch_profile_bundle("octocat"))
+    assert exc.value.code == "github_rate_limited"
+    assert exc.value.retry_after == 7
+
+
+def test_exhausted_quota_derives_retry_after_from_reset(monkeypatch):
+    reset = int(__import__("time").time()) + 60
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            text='{"message": "API rate limit exceeded"}',
+            headers={
+                "x-ratelimit-remaining": "0",
+                "x-ratelimit-reset": str(reset),
+            },
+        )
+
+    _use_transport(monkeypatch, handler)
+    with pytest.raises(GithubError) as exc:
+        _run(github.fetch_profile_bundle("octocat"))
+    assert exc.value.code == "github_rate_limited"
+    assert exc.value.retry_after is not None
+    assert 0 <= exc.value.retry_after <= 60
+
+
+def test_evidence_fetch_concurrency_is_capped_at_five(monkeypatch):
+    active = 0
+    peak = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.002)
+            path = request.url.path
+            if path.endswith("/readme"):
+                return httpx.Response(404, json={"message": "Not Found"})
+            if path.endswith("/languages"):
+                return httpx.Response(200, json={})
+            if "/branches/" in path:
+                return httpx.Response(200, json={"commit": {"sha": "abc123"}})
+            return httpx.Response(404, text="")
+        finally:
+            active -= 1
+
+    _use_transport(monkeypatch, handler)
+    monkeypatch.setattr(settings, "readme_concurrency", 50)
+    repos = [
+        Repo(
+            name=f"repo-{i}",
+            full_name=f"octocat/repo-{i}",
+            url=f"https://github.com/octocat/repo-{i}",
+            default_branch="main",
+        )
+        for i in range(20)
+    ]
+    _run(github.attach_evidence("octocat", repos))
+    assert github.MAX_READ_CONCURRENCY == 5
+    assert 1 < peak <= 5
+
+
 def _get_with(
     handler, url: str, headers: dict[str, str] | None = None
 ) -> httpx.Response:

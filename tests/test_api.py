@@ -82,3 +82,21 @@ def test_missing_token_maps_to_a_clear_429(monkeypatch):
     body = response.json()
     assert body["code"] == "github_token_required"
     assert "GITHUB_TOKEN" in body["detail"]
+
+
+def test_rate_limit_maps_to_429_with_retry_after(monkeypatch):
+    async def rate_limited(*args, **kwargs):
+        raise GithubError(
+            "GitHub API rate limit hit.",
+            "github_rate_limited",
+            retry_after=30,
+        )
+
+    monkeypatch.setattr(main, "rank_for_jd", rate_limited)
+    response = client.post("/api/rank", json={"github": "octocat", "jd": JD})
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "30"
+    body = response.json()
+    assert body["code"] == "github_rate_limited"
+    assert body["retry_after"] == 30
+    assert body["retryable"] is True

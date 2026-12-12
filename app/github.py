@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import email.utils
 import math
 import re
 import time
@@ -39,17 +40,35 @@ MAX_REPO_PAGES = 20
 TOKENLESS_API_BUDGET = 50
 # /readme + /languages + default-branch commit for every analysed repo.
 API_CALLS_PER_REPO = 3
+# A hard ceiling on concurrent repo ingests, independent of configuration.
+MAX_READ_CONCURRENCY = 5
 
 
 class GithubError(Exception):
     """User-facing GitHub problem with a stable machine-readable code."""
 
     code = "github_error"
+    retry_after: int | None = None
 
-    def __init__(self, message: str, code: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        code: str | None = None,
+        retry_after: int | None = None,
+    ):
         super().__init__(message)
         if code:
             self.code = code
+        if retry_after is not None:
+            self.retry_after = max(0, int(retry_after))
+
+    def as_dict(self) -> dict:
+        """Machine-readable error payload shared by REST and MCP."""
+        payload: dict = {"error": str(self), "code": self.code}
+        if self.retry_after is not None:
+            payload["retry_after"] = self.retry_after
+            payload["retryable"] = True
+        return payload
 
 
 def _now() -> str:
@@ -254,6 +273,25 @@ def _headers() -> dict[str, str]:
     return headers
 
 
+def _retry_after_seconds(resp: httpx.Response) -> int | None:
+    """Seconds to wait from Retry-After, falling back to x-ratelimit-reset."""
+    value = (resp.headers.get("retry-after") or "").strip()
+    if value.isdigit():
+        return int(value)
+    if value:
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return max(0, int((when - datetime.now(timezone.utc)).total_seconds()))
+        except (TypeError, ValueError):
+            pass
+    reset = (resp.headers.get("x-ratelimit-reset") or "").strip()
+    if reset.isdigit():
+        return max(0, int(reset) - int(time.time()))
+    return None
+
+
 def _raise_for_github(resp: httpx.Response) -> None:
     if resp.status_code == 401:
         raise GithubError(
@@ -271,20 +309,31 @@ def _raise_for_github(resp: httpx.Response) -> None:
         if reset and reset.isdigit():
             when = datetime.fromtimestamp(int(reset)).strftime(" (resets %H:%M local time)")
         body = (resp.text or "").lower()
+        retry_after = _retry_after_seconds(resp)
+        # 429, an exhausted hourly quota, a secondary-limit Retry-After, or the
+        # explicit rate-limit message all mean "slow down", not "forbidden".
         if (
             resp.status_code == 429
             or resp.headers.get("x-ratelimit-remaining") == "0"
+            or resp.headers.get("retry-after")
             or "rate limit" in body
         ):
+            wait = (
+                f" Retry after {retry_after} seconds."
+                if retry_after is not None
+                else ""
+            )
             raise GithubError(
                 "GitHub API rate limit hit. Unauthenticated requests are capped at "
                 f"60/hour, so large profiles cannot be ingested without a token. Add "
-                f"GITHUB_TOKEN to .env for 5,000/hour{when}.",
+                f"GITHUB_TOKEN to .env for 5,000/hour{when}.{wait}",
                 "github_rate_limited",
+                retry_after=retry_after,
             )
         raise GithubError(
             "GitHub refused the request (403). Check the token's public read access.",
             "github_forbidden",
+            retry_after=retry_after,
         )
     if resp.status_code >= 400:
         raise GithubError(
@@ -541,23 +590,17 @@ async def fetch_dependency_files(owner: str, repo: str, branch: str = "") -> dic
     files: dict[str, str] = {}
     try:
         async with _client(settings.readme_timeout_seconds) as client:
-            responses = await asyncio.gather(
-                *(
-                    _get(
-                        client,
-                        f"{RAW}/{quote(owner, safe='')}/{quote(repo, safe='')}/"
-                        f"{quote(branch, safe='/')}/{quote(path)}",
-                        headers=_headers(),
-                    )
-                    for path in DEPENDENCY_PATHS
-                ),
-                return_exceptions=True,
-            )
-        for path, resp in zip(DEPENDENCY_PATHS, responses):
-            if isinstance(resp, GithubError):
-                raise resp
-            if isinstance(resp, httpx.Response) and resp.status_code == 200 and resp.text.strip():
-                files[path] = resp.text[:20_000]
+            for path in DEPENDENCY_PATHS:
+                resp = await _get(
+                    client,
+                    f"{RAW}/{quote(owner, safe='')}/{quote(repo, safe='')}/"
+                    f"{quote(branch, safe='/')}/{quote(path)}",
+                    headers=_headers(),
+                )
+                if resp.status_code == 200 and resp.text.strip():
+                    files[path] = resp.text[:20_000]
+                elif resp.status_code >= 400 and resp.status_code != 404:
+                    _raise_for_github(resp)
     except httpx.HTTPError:
         files = {}
     _cache_set(key, files)
@@ -634,19 +677,27 @@ async def fetch_head_sha(owner: str, repo: str, branch: str) -> str:
 
 
 async def attach_evidence(username: str, repos: list[Repo]) -> None:
-    """Fetch README + dependency manifests + languages + head SHA concurrently."""
-    sem = asyncio.Semaphore(settings.readme_concurrency)
+    """Fetch README + dependency manifests + languages + head SHA concurrently.
+
+    Concurrency is capped at ``MAX_READ_CONCURRENCY`` (5) regardless of config so a
+    large profile cannot open dozens of sockets at once.
+    """
+    sem = asyncio.Semaphore(min(settings.readme_concurrency, MAX_READ_CONCURRENCY))
 
     async def one(repo: Repo) -> None:
         async with sem:
+            # Requests inside one repo are sequential, so the semaphore really does
+            # bound network concurrency at five rather than five times the fan-out.
             readme, path = await fetch_readme(
                 username, repo.name, repo.default_branch
             )
             try:
-                deps, languages, sha = await asyncio.gather(
-                    fetch_dependency_files(username, repo.name, repo.default_branch),
-                    fetch_languages(username, repo.name),
-                    fetch_head_sha(username, repo.name, repo.default_branch),
+                deps = await fetch_dependency_files(
+                    username, repo.name, repo.default_branch
+                )
+                languages = await fetch_languages(username, repo.name)
+                sha = await fetch_head_sha(
+                    username, repo.name, repo.default_branch
                 )
             except GithubError as exc:
                 if exc.code != "empty_repo":

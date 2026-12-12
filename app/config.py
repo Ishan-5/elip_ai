@@ -37,7 +37,7 @@ class Settings:
     response_cache_ttl_seconds: int = _int("RESPONSE_CACHE_TTL_SECONDS", 600)
     request_timeout_seconds: int = _int("REQUEST_TIMEOUT_SECONDS", 20)
     readme_timeout_seconds: int = _int("README_TIMEOUT_SECONDS", 30)
-    readme_concurrency: int = _int("README_CONCURRENCY", 8)
+    readme_concurrency: int = _int("README_CONCURRENCY", 5)
 
     # Abuse protection. Defaults are intentionally low for a public demo.
     rate_limit_per_min: int = _int("RATE_LIMIT_PER_MIN", 8)

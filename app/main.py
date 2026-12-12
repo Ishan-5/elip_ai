@@ -29,9 +29,15 @@ def _github_status(exc: GithubError) -> int:
 
 
 def _github_response(exc: GithubError) -> JSONResponse:
+    headers = (
+        {"Retry-After": str(exc.retry_after)}
+        if exc.retry_after is not None
+        else None
+    )
     return JSONResponse(
         status_code=_github_status(exc),
-        content={"detail": str(exc), "code": exc.code},
+        content={"detail": str(exc), **exc.as_dict()},
+        headers=headers,
     )
 
 
