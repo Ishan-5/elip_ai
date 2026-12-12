@@ -29,6 +29,13 @@ def _csv(name: str, default: str = "") -> list[str]:
 class Settings:
     github_token: str = (os.getenv("GITHUB_TOKEN") or "").strip()
 
+    # Optional bearer key. Empty means the service is open (demo mode).
+    api_key: str = (os.getenv("REPORANK_API_KEY") or "").strip()
+
+    # MCP transport security. Empty means DNS-rebinding protection is off, which is
+    # right for a public deployment; set a comma-separated host list to enable it.
+    mcp_allowed_hosts: list[str] = _csv("MCP_ALLOWED_HOSTS")
+
     # Display cap vs analysis cap. We analyse more than we show so the ranker,
     # not recency/stars, decides what is relevant.
     max_repos: int = _int("MAX_REPOS", 14)
