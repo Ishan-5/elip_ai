@@ -9,15 +9,43 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history so the secret scan covers every commit, not just HEAD.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
       - name: Install
         run: pip install -r requirements-dev.txt
-      - name: Secret scan
+      - name: Secret scan (working tree)
         run: python scripts/scan_secrets.py
+      - name: Secret scan (git history)
+        run: python scripts/scan_secrets.py --history
       - name: Unit tests
         run: python -m pytest -q
       - name: Ranking eval gate
         run: python -m evals.run_eval
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t reporank:ci .
+      - name: Start and health-check
+        run: |
+          docker run -d --name reporank -p 8000:8000 \
+            -e RATE_LIMIT_PER_MIN=100 reporank:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/v1/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "health check failed" >&2
+          docker logs reporank
+          exit 1
+      - name: Stop container
+        if: always()
+        run: docker rm -f reporank || true
