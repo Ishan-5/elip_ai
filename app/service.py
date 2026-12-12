@@ -23,7 +23,12 @@ from .github import (
     GithubError,
     Skipped,
     attach_evidence,
+    fetch_dependency_files,
+    fetch_head_sha,
+    fetch_languages,
     fetch_profile_bundle,
+    fetch_readme,
+    fetch_repo_meta,
     parse_username,
 )
 from .jd import heuristic_requirements
@@ -115,6 +120,31 @@ async def analyze_github(github: str) -> tuple[GithubProfile, list[ProjectCard]]
     await attach_evidence(username, analyzed)
     cards = build_cards([r for r in analyzed if not r.empty])
     return _profile_model(profile), cards
+
+
+async def analyze_repo(github: str, repo: str) -> ProjectCard:
+    """Fetch and analyse exactly one public repo, in the same shape as a card.
+
+    Used by the demo's live repo mode and by ``scripts/verify_file.py``. Forks,
+    archived repos and empty repos are rejected with the same reasons as the
+    profile flow, and the default branch comes from the API.
+    """
+    owner = parse_username(github)
+    meta = await fetch_repo_meta(owner, repo)
+    if meta.fork or meta.archived or meta.empty:
+        raise GithubError(
+            f"{meta.name} is skipped by the main flow (fork, archived or empty repo).",
+            "repo_skipped",
+        )
+    readme, path = await fetch_readme(owner, repo, meta.default_branch)
+    meta.readme = readme
+    meta.readme_path = path
+    meta.dependency_files = await fetch_dependency_files(
+        owner, repo, meta.default_branch
+    )
+    meta.languages = await fetch_languages(owner, repo)
+    meta.head_sha = await fetch_head_sha(owner, repo, meta.default_branch)
+    return build_cards([meta])[0]
 
 
 async def rank_for_jd(

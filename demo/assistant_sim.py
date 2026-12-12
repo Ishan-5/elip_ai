@@ -37,20 +37,38 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.claims import verify_claim  # noqa: E402
-from app.extract import build_cards, extract_evidence_facts  # noqa: E402
-from app.github import (  # noqa: E402
-    GithubError,
-    fetch_dependency_files,
-    fetch_head_sha,
-    fetch_languages,
-    fetch_readme,
-    fetch_repo_meta,
-    parse_username,
-)
+from app.extract import extract_evidence_facts  # noqa: E402
+from app.github import GithubError  # noqa: E402
+from app.grounding import dangling_text, setup_prose  # noqa: E402
 from app.models import Claim, ProjectCard  # noqa: E402
-from app.service import analyze_github, verify_claims_for_profile  # noqa: E402
+from app.service import analyze_github, analyze_repo, verify_claims_for_profile  # noqa: E402
+from app.text import is_instruction_like  # noqa: E402
 
 _NUMBER = re.compile(r"(?<![\w@])-?\d[\d,]*(?:\.\d+)?")
+_SENTENCE_BREAK = re.compile(r"""(?<=[.!?])["')\]]?\s+""")
+_SENTENCE_END = re.compile(r"""[.!?]["')\]]?$""")
+_LEADING_MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,3}[.)])\s+")
+_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_TAG = re.compile(r"<[^>]{1,80}>")
+_URL = re.compile(r"https?://\S+")
+_EMPHASIS = re.compile(r"[*_`~]+")
+# A line that starts with a command is not a resume bullet.
+_SHELL = re.compile(
+    r"(?i)^\s*(?:\$|>>>|pip3?|python3?|uv|npm|npx|yarn|pnpm|git|docker|curl|wget|"
+    r"cd|export|source|make|bash|sh|powershell|conda|poetry)\b"
+    r"|^\s*(?:--?[a-z][\w-]*)\b"
+)
+# Setup/instruction prose can contain a number ("~1.5 hours to run") and still
+# never be a claim about what the project achieved.
+_SETUP_HINTS = re.compile(
+    r"(?i)\b(?:install(?:ing|ation|ed)?|uninstall|download|clone|setup|set\s+up|"
+    r"configure|restart|execute|launch|run|running|screen\s+session|virtualenv|"
+    r"venv|requirements?|terminal|command\s+line|make\s+sure|"
+    r"you(?:'ll|\s+will|\s+may|\s+can|\s+should|\s+need|\s+must)\b|"
+    r"once\s+(?:it'?s|it\s+is)\s+done|in\s+your\s+browser|localhost|"
+    r"requires?|version|or\s+(?:newer|later|higher|above)|compatible)\b"
+)
 
 FIXTURE_README = """# Demo retrieval service
 
@@ -89,53 +107,88 @@ def _wrong_variants(raw: str) -> list[str]:
     return seen
 
 
-def _drafts(text: str) -> list[tuple[str, str]]:
-    """Return ``(wrong_bullet, corrected_bullet)`` variants for a numeric fact."""
-    match = _NUMBER.search(text)
+def _drafts(sentence: str) -> list[tuple[str, str]]:
+    """Return ``(wrong_bullet, corrected_bullet)`` variants for one full sentence.
+
+    The corrected bullet is the sentence itself, never a slice: a caller can see
+    that the demo did not invent or truncate wording.
+    """
+    match = _NUMBER.search(sentence)
     if not match:
         return []
-    # Keep enough surrounding words for the verifier's metric/word overlap.
-    start = max(0, match.start() - 110)
-    end = min(len(text), match.end() + 110)
-    corrected = text[start:end].strip()
-    local = _NUMBER.search(corrected)
-    if local is None:
-        return []
     drafts: list[tuple[str, str]] = []
-    for wrong in _wrong_variants(local.group(0)):
-        bullet = corrected[: local.start()] + wrong + corrected[local.end() :]
-        drafts.append((bullet, corrected))
+    for wrong in _wrong_variants(match.group(0)):
+        bullet = sentence[: match.start()] + wrong + sentence[match.end() :]
+        drafts.append((bullet, sentence))
     return drafts
 
 
-def _numeric_texts(card: ProjectCard):
-    """Yield README-backed numeric sentences: facts first, then raw lines."""
+def _clean_line(raw: str) -> str:
+    """Strip display-only markdown from one prose line, keeping it whole."""
+    line = raw.strip()
+    if not line or line.startswith(("#", "|", ">", "![", "http", "<")):
+        return ""
+    line = _LEADING_MARKER.sub("", line)
+    line = _IMAGE.sub("", line)
+    line = _LINK.sub(r"\1", line)
+    line = _URL.sub("", line)
+    line = _TAG.sub(" ", line)
+    line = _EMPHASIS.sub("", line)
+    line = " ".join(line.split())
+    return line.strip()
+
+
+def _sentences(readme: str):
+    """Yield complete README sentences that are safe demo candidates.
+
+    A candidate must be one short sentence (<= 140 characters) ending in
+    ``.``, ``!`` or ``?`` and containing a number. Headings, fenced code, shell
+    commands, setup/instruction prose and injected text are skipped, not
+    truncated. The verifier still has to support the corrected sentence and
+    contradict the altered one.
+    """
     seen: set[str] = set()
-    for fact in card.evidence_facts:
-        if fact.fact not in seen:
-            seen.add(fact.fact)
-            yield fact.fact
-    for raw in card.readme.splitlines():
-        line = raw.strip()
-        if not line or line.startswith(("#", "```", "~~~", "|", "![", "http")):
+    in_fence = False
+    for raw in (readme or "").splitlines():
+        stripped = raw.strip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
             continue
-        line = re.sub(r"^[-*+\d.)\s]+", "", line)
-        line = re.sub(r"[*_`>\[\]()]", " ", line)
-        line = " ".join(line.split())
-        line = re.sub(r"\s+([,.;:!?])", r"\1", line)
-        if not (24 <= len(line) <= 240) or not _NUMBER.search(line):
+        if in_fence:
             continue
-        if any(marker in line.lower() for marker in ("pip install", "npm install", "git clone")):
+        line = _clean_line(raw)
+        if not line:
             continue
-        if line not in seen:
-            seen.add(line)
-            yield line
+        for part in _SENTENCE_BREAK.split(line):
+            sentence = part.strip()
+            if not (15 <= len(sentence) <= 140):
+                continue
+            if not _SENTENCE_END.search(sentence):
+                continue
+            if not _NUMBER.search(sentence):
+                continue
+            if not sentence[0].isalnum():
+                continue
+            if len(sentence.split()) < 4:
+                continue
+            if _SHELL.search(sentence):
+                continue
+            if (
+                is_instruction_like(sentence)
+                or setup_prose(sentence)
+                or _SETUP_HINTS.search(sentence)
+                or dangling_text(sentence)
+            ):
+                continue
+            if sentence not in seen:
+                seen.add(sentence)
+                yield sentence
 
 
 def _candidate(cards: list[ProjectCard]) -> tuple[ProjectCard, str, str] | None:
     for card in cards:
-        for text in _numeric_texts(card):
-            for wrong, corrected in _drafts(text):
+        for sentence in _sentences(card.readme):
+            for wrong, corrected in _drafts(sentence):
                 if verify_claim(wrong, card).verdict != "contradicted":
                     continue
                 if verify_claim(corrected, card).verdict != "supported":
@@ -155,23 +208,7 @@ def _fixture_card() -> ProjectCard:
 
 async def _card_for_repo(github: str, repo: str) -> ProjectCard:
     """Fetch exactly one public repo and turn it into the same card the API uses."""
-    owner = parse_username(github)
-    meta = await fetch_repo_meta(owner, repo)
-    if meta.fork or meta.archived or meta.empty:
-        raise GithubError(
-            f"{meta.name} is skipped by the main flow (fork, archived or empty repo).",
-            "repo_skipped",
-        )
-    readme, path = await fetch_readme(owner, repo, meta.default_branch)
-    meta.readme = readme
-    meta.readme_path = path
-    meta.dependency_files = await fetch_dependency_files(
-        owner, repo, meta.default_branch
-    )
-    meta.languages = await fetch_languages(owner, repo)
-    meta.head_sha = await fetch_head_sha(owner, repo, meta.default_branch)
-    cards = build_cards([meta])
-    return cards[0]
+    return await analyze_repo(github, repo)
 
 
 def _quote(verdict) -> str:

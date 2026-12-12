@@ -13,6 +13,23 @@ README = (
     "Scaled the pipeline to 10,000 daily users with 99.9% uptime.\n"
 )
 
+# nanochat-style setup prose: the only sentence with a number is an instruction
+# ("~1.5 hours to run"), not something the project achieved.
+SETUP_README = """# nanochat
+
+## Setup
+
+Clone the repo and install the dependencies.
+
+```bash
+uv sync
+```
+
+You may wish to do so in a screen session as this will take ~1.5 hours to run.
+Once it's done, you can talk to your model over the CLI.
+Make sure again that your local uv virtual environment is active.
+"""
+
 
 def _card(name: str = "demo") -> ProjectCard:
     return ProjectCard(
@@ -30,6 +47,45 @@ def test_demo_finds_a_wrong_number_that_is_contradicted():
     _, wrong, corrected = found
     assert verify_claim(wrong, card).verdict == "contradicted"
     assert verify_claim(corrected, card).verdict == "supported"
+
+
+def test_demo_rejects_setup_prose_that_contains_a_number():
+    card = ProjectCard(
+        name="nanochat-style",
+        url="https://github.com/example/nanochat-style",
+        readme=SETUP_README,
+        evidence_facts=extract_evidence_facts(SETUP_README),
+    )
+    assert list(assistant_sim._sentences(card.readme)) == []
+    assert assistant_sim._candidate([card]) is None
+
+
+def test_demo_accepts_a_complete_metric_sentence():
+    card = _card()
+    found = assistant_sim._candidate([card])
+    assert found is not None
+    _, wrong, corrected = found
+    assert corrected == "Built a retrieval service that cut p95 latency by 62% under load."
+    assert corrected.endswith(".")
+    assert len(corrected) <= 140
+    assert verify_claim(wrong, card).verdict == "contradicted"
+    assert verify_claim(corrected, card).verdict == "supported"
+
+
+def test_demo_never_emits_a_truncated_sentence():
+    long_sentence = (
+        "Built a retrieval service that cut p95 latency by 62% under load across "
+        "ten thousand daily users and every region while keeping the index warm "
+        "and the rollout gradual"
+    )
+    card = ProjectCard(
+        name="long",
+        url="https://github.com/example/long",
+        readme=long_sentence,
+        evidence_facts=extract_evidence_facts(long_sentence),
+    )
+    assert len(long_sentence) > 140
+    assert assistant_sim._candidate([card]) is None
 
 
 def test_demo_profile_mode_prints_both_verdicts(monkeypatch, capsys):
