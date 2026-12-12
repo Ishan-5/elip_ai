@@ -332,6 +332,29 @@ def _get_with(
     return _run(go())
 
 
+def test_owner_and_repo_names_are_validated_before_any_url(monkeypatch):
+    calls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, text="ok")
+
+    _use_transport(monkeypatch, handler)
+    for bad in ("../etc", "a/b", "", "x" * 40, "bad name"):
+        with pytest.raises(GithubError) as exc:
+            _run(github.fetch_readme(bad, "demo", "main"))
+        assert exc.value.code == "invalid_owner"
+    for bad in ("../etc", "a/b", "", ".", "..", "x" * 101):
+        with pytest.raises(GithubError) as exc:
+            _run(github.fetch_readme("octocat", bad, "main"))
+        assert exc.value.code == "invalid_repo"
+    for bad in ("../etc", "a/b"):
+        with pytest.raises(GithubError) as exc:
+            _run(github.fetch_languages("octocat", bad))
+        assert exc.value.code == "invalid_repo"
+    assert calls == []
+
+
 def test_authorization_is_sent_only_to_the_api_host(monkeypatch):
     monkeypatch.setattr(settings, "github_token", "test-token")
     seen: dict[str, str | None] = {}

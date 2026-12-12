@@ -56,6 +56,29 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+_OWNER_RE = re.compile(r"[A-Za-z0-9-]{1,39}")
+_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")
+
+
+def validate_owner(value: str) -> str:
+    """Reject anything that is not a plain GitHub owner name before URL building."""
+    if not _OWNER_RE.fullmatch(value or ""):
+        raise GithubError(
+            f"'{value}' is not a valid GitHub owner name (letters, digits, hyphens).",
+            "invalid_owner",
+        )
+    return value
+
+
+def validate_repo(value: str) -> str:
+    """Reject path separators, dot names and overlong repo names before URL building."""
+    if not _REPO_RE.fullmatch(value or "") or value in {".", ".."}:
+        raise GithubError(
+            f"'{value}' is not a valid GitHub repository name.", "invalid_repo"
+        )
+    return value
+
+
 def parse_username(raw: str) -> str:
     """Accept a username, a profile URL, or a URL with query/tab noise."""
     if not raw:
@@ -66,7 +89,7 @@ def parse_username(raw: str) -> str:
     value = re.split(r"[?#]", value, maxsplit=1)[0]
     value = value.strip("/")
     value = value.split("/")[0]
-    if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", value):
+    if not _OWNER_RE.fullmatch(value):
         raise GithubError(f"'{raw}' does not look like a GitHub username.")
     return value
 
@@ -291,6 +314,7 @@ def _repo_params(page: int) -> dict:
 
 async def _fetch_repo_pages(client: httpx.AsyncClient, username: str) -> tuple[list[dict], int]:
     """Read every page, not just the first 100 repos."""
+    username = validate_owner(username)
     items: list[dict] = []
     pages = 0
     page = 1
@@ -322,6 +346,7 @@ async def fetch_profile_bundle(
     the ranker decides what to display, so an old-but-relevant repo is never cut
     before it has been scored.
     """
+    username = validate_owner(username)
     cached = _cache_get(f"bundle:{username.lower()}")
     if cached is not None:
         return cached  # type: ignore[return-value]
@@ -463,6 +488,8 @@ async def fetch_readme(owner: str, repo: str, branch: str = "") -> tuple[str, st
     ``GET /repos/{owner}/{repo}/readme`` resolves ``README.md``, ``readme.rst``
     and every other accepted name. Returns ``(text, path)``; 404 is "no README".
     """
+    owner = validate_owner(owner)
+    repo = validate_repo(repo)
     key = f"readme:{owner.lower()}/{repo.lower()}:{branch}"
     cached = _cache_get(key)
     if cached is not None:
@@ -501,6 +528,8 @@ async def fetch_readme(owner: str, repo: str, branch: str = "") -> tuple[str, st
 
 async def fetch_dependency_files(owner: str, repo: str, branch: str = "") -> dict[str, str]:
     """Fetch small dependency manifests from raw.githubusercontent.com."""
+    owner = validate_owner(owner)
+    repo = validate_repo(repo)
     key = f"deps:{owner.lower()}/{repo.lower()}:{branch}"
     cached = _cache_get(key)
     if cached is not None:
@@ -536,6 +565,8 @@ async def fetch_dependency_files(owner: str, repo: str, branch: str = "") -> dic
 
 async def fetch_languages(owner: str, repo: str) -> dict[str, float]:
     """Language byte counts -> percentages, top 8 plus an aggregated Other."""
+    owner = validate_owner(owner)
+    repo = validate_repo(repo)
     key = f"languages:{owner.lower()}/{repo.lower()}"
     cached = _cache_get(key)
     if cached is not None:
@@ -570,6 +601,8 @@ async def fetch_languages(owner: str, repo: str) -> dict[str, float]:
 
 async def fetch_head_sha(owner: str, repo: str, branch: str) -> str:
     """Commit SHA at the tip of the default branch (provenance, not content)."""
+    owner = validate_owner(owner)
+    repo = validate_repo(repo)
     if not branch:
         return ""
     key = f"sha:{owner.lower()}/{repo.lower()}:{branch}"
