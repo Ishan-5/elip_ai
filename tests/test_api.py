@@ -373,3 +373,24 @@ def test_per_key_rate_limit_applies_across_ips(monkeypatch):
     response = client.get("/v1/projects", params={"github": "octocat"}, headers=headers)
     assert response.status_code == 429
     assert response.json()["code"] == "rate_limited"
+
+
+def test_discovery_lists_five_tools_with_three_primary():
+    names = [
+        "get_github_projects",
+        "get_project_evidence",
+        "verify_claims",
+        "rank_projects_for_jd",
+        "review_resume_project",
+    ]
+    card = client.get("/.well-known/mcp/server-card.json").json()
+    assert [tool["name"] for tool in card["tools"]] == names
+    primary = {tool["name"] for tool in card["tools"] if tool["primary"]}
+    assert primary == {"get_github_projects", "get_project_evidence", "verify_claims"}
+    assert card["transport"]["url"] == "/mcp"
+
+    body = client.get("/llms.txt").text
+    for name in names:
+        assert name in body
+    assert "Three primary tools" in body
+    assert "Two optional helpers" in body
