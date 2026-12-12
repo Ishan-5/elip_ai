@@ -322,12 +322,55 @@ def test_forbidden_without_a_rate_limit_is_not_mislabelled(monkeypatch):
     assert exc.value.code == "github_forbidden"
 
 
-def _get_with(handler, url: str) -> httpx.Response:
+def _get_with(
+    handler, url: str, headers: dict[str, str] | None = None
+) -> httpx.Response:
     async def go() -> httpx.Response:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await github._get(client, url)
+            return await github._get(client, url, headers=headers)
 
     return _run(go())
+
+
+def test_authorization_is_sent_only_to_the_api_host(monkeypatch):
+    monkeypatch.setattr(settings, "github_token", "test-token")
+    seen: dict[str, str | None] = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen[request.url.host] = request.headers.get("authorization")
+        return httpx.Response(200, text="ok")
+
+    _get_with(handler, "https://api.github.com/users/octocat", headers=github._headers())
+    _get_with(
+        handler,
+        "https://raw.githubusercontent.com/o/r/main/requirements.txt",
+        headers=github._headers(),
+    )
+    assert seen["api.github.com"] == "Bearer test-token"
+    assert seen["raw.githubusercontent.com"] is None
+
+
+def test_authorization_is_dropped_on_a_redirect_to_raw(monkeypatch):
+    monkeypatch.setattr(settings, "github_token", "test-token")
+    seen: list[tuple[str, str | None]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.headers.get("authorization")))
+        if request.url.host == "api.github.com":
+            return httpx.Response(
+                302, headers={"location": "https://raw.githubusercontent.com/o/r/main/README.md"}
+            )
+        return httpx.Response(200, text="# ok\n")
+
+    _get_with(
+        handler,
+        "https://api.github.com/repos/o/r/readme",
+        headers=github._headers(),
+    )
+    assert seen == [
+        ("api.github.com", "Bearer test-token"),
+        ("raw.githubusercontent.com", None),
+    ]
 
 
 def test_allowlist_rejects_non_https():

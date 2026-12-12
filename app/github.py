@@ -176,6 +176,18 @@ def validate_url(url: str) -> str:
     return url
 
 
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
+
+
+def _headers_for(url: str, headers: dict[str, str] | None) -> dict[str, str]:
+    """Never send the token to a non-API host, including after a redirect."""
+    hop = dict(headers or {})
+    if _host(url) != "api.github.com":
+        hop.pop("Authorization", None)
+    return hop
+
+
 async def _get(
     client: httpx.AsyncClient,
     url: str,
@@ -187,7 +199,10 @@ async def _get(
     current = validate_url(url)
     for _ in range(MAX_REDIRECTS + 1):
         resp = await client.get(
-            current, headers=headers, params=params, follow_redirects=False
+            current,
+            headers=_headers_for(current, headers),
+            params=params,
+            follow_redirects=False,
         )
         params = None
         if resp.is_redirect:
