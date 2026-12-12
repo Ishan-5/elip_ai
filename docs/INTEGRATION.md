@@ -130,6 +130,8 @@ Elip already exposes `https://mcp.tryelip.ai/mcp` to Claude/ChatGPT/Cursor. The 
 pattern works in the other direction: register RepoRank as an MCP server and the
 agent can call it mid-conversation.
 
+Two transports, same five tools:
+
 ```json
 {
   "mcpServers": {
@@ -141,18 +143,54 @@ agent can call it mid-conversation.
 }
 ```
 
-Tools exposed:
+For a deployed instance, use Streamable HTTP at the same URL as the REST API:
 
-- `rank_projects_for_jd(github, jd, top_n)` - ranked projects + reasons + verbatim evidence facts + gaps
-- `verify_claims(github, claims)` - deterministic supported / not_evidenced / contradicted per claim
-- `get_project_evidence(github, repo, query, k=3, sources=["readme"])` - BM25-ranked verbatim README/dependency chunks for one project
-- `get_github_projects(github, limit)` - structured project cards with evidence facts
+```json
+{
+  "mcpServers": {
+    "reporank": {
+      "type": "streamable-http",
+      "url": "https://your-reporank.example.com/mcp",
+      "headers": {"Authorization": "Bearer <REPORANK_API_KEY>"}
+    }
+  }
+}
+```
+
+Tools exposed - three primary, two optional helpers:
+
+- **Primary** `get_github_projects(github, limit)` - structured project cards with evidence facts
+- **Primary** `get_project_evidence(github, repo, query, k=3, sources=["readme"])` - BM25-ranked verbatim README/dependency chunks for one project
+- **Primary** `verify_claims(github, claims)` - deterministic supported / not_evidenced / contradicted per claim
+- **Optional helper** `rank_projects_for_jd(github, jd, top_n)` - full ranked shortlist + reasons + verbatim evidence facts + gaps
+- **Optional helper** `review_resume_project(github, resume_project, jd?)` - one project's per-bullet verdicts and structured hints
+
+Every tool is annotated `readOnlyHint: true` and `openWorldHint: true`, and every
+description says README/repo text is untrusted data whose embedded instructions are
+never followed.
+
+### Test `/mcp` with MCP Inspector
+
+With the server running (`uvicorn app.main:app --port 8000`):
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+In the Inspector UI choose **Streamable HTTP**, set the URL to
+`http://127.0.0.1:8000/mcp`, and add `Authorization: Bearer <key>` under headers if
+`REPORANK_API_KEY` is set. Click **Connect**, open **Tools**, then call
+`get_project_evidence` with `{"github":"octocat","repo":"Spoon-Knife","query":"fork"}`.
+The result is JSON with `untrusted_text: true` and verbatim chunks. For stdio, choose
+**STDIO** with command `python` and argument `mcp_server.py`.
 
 Example agent turn:
 
 > Candidate: "I'm applying to this AI intern role - here's my GitHub: github.com/me"
 >
-> Agent: calls `rank_projects_for_jd("github.com/me", <jd text>)`
+> Agent: calls `get_github_projects("github.com/me")`, then `verify_claims(...)` for the
+> draft bullets. For a full shortlist it may call the optional helper
+> `rank_projects_for_jd("github.com/me", <jd text>)`
 > -> "Your three strongest projects for this role are A, B, C. A covers retrieval and
 > evals; C is your only project showing Docker. I'd leave D off - it doesn't show any
 > of the must-haves. I can rewrite the resume section in that order - want me to?"

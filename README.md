@@ -225,6 +225,23 @@ python -m evals.run_eval
 pytest -q
 ```
 
+## Smoke test and MCP Inspector
+
+With the server running on port 8000:
+
+```bash
+python scripts/smoke.py --github octocat
+```
+
+It calls the three primary tools over REST (`/v1/projects`, `/v1/evidence`,
+`/v1/verify-claims`) and prints PASS/FAIL per check. Add `--api-key` (or set
+`REPORANK_API_KEY`) when auth is enabled.
+
+To try the MCP endpoint by hand, run `npx @modelcontextprotocol/inspector`, choose
+**Streamable HTTP**, and connect to `http://127.0.0.1:8000/mcp`. The stdio transport is
+`python mcp_server.py`. The Inspector walkthrough is in
+[`docs/INTEGRATION.md`](docs/INTEGRATION.md).
+
 The eval runs **3 hand-written JDs** against **8 fixture projects** (no network, no
 model) and reports **hit@3** (primary), standard precision@3 and nDCG@3, next to naive
 baselines: stars-only, recency-only, TF-IDF-only, and the random expectation.
