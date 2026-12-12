@@ -14,7 +14,7 @@ uvicorn app.main:app --port 8000
 - Browser tab 2: `http://127.0.0.1:8000/docs` (OpenAPI)
 - Keep the Elip JD in the clipboard.
 - Use a profile you can talk about honestly (e.g. `Ishan-5` or `karpathy`).
-- If the Groq key is empty, that is fine - say "heuristic mode" and keep going.
+- RepoRank is fully deterministic; there is no key to configure.
 
 | Time | Shot | Say |
 |---|---|---|
@@ -23,8 +23,8 @@ uvicorn app.main:app --port 8000
 | 0:20-0:35 | Result header + requirement chips | "It parsed the JD into must-haves. Green chips are covered by at least one project; red ones are gaps." |
 | 0:35-0:50 | Project #1 breakdown + evidence | "This score is 55% skill coverage, 30% text relevance, 15% quality - and here is the exact README or dependency line that earned each skill." |
 | 0:50-1:05 | Leave-off + not-considered panels | "It also tells you what to leave off, and every repo it skipped - forks, empty repos, beyond the analysis cap - with the reason. Nothing disappears silently." |
-| 1:05-1:15 | A `needs README` / no-bullets card | "When evidence is thin it refuses to write a bullet and says add a README. Bullets are drafts, never invented claims." |
-| 1:15-1:25 | Copy drafts + Export .md | "Copy the drafts, export the markdown, edit them yourself." |
+| 1:05-1:15 | A `needs README` / no-evidence-facts card | "When evidence is thin it refuses to invent a fact and says add a README. Every fact is a verbatim README span." |
+| 1:15-1:25 | Copy facts + Export .md | "Copy the source facts, export the markdown, and write the resume bullet yourself." |
 | 1:25-1:32 | `/docs` tab | "Same thing over REST: POST /api/rank, OpenAPI here." |
 | 1:32-1:40 | README MCP section or `/.well-known/mcp/server-card.json` | "And it ships as an MCP server, so Elip's agent could add it as a tool or call the endpoint the moment a candidate pastes a link." |
 | 1:40-1:45 | Eval table in README | "The eval is honest: 3 JDs, 8 fixture projects. A 1.000 is 3 out of 3, and it ties TF-IDF-only. It's a smoke test, not a claim of accuracy." |
@@ -42,11 +42,11 @@ one MCP tool, no new data model."
   marked provisional, the baselines are reported, and `evals/labels.json` is the path
   to independent labels.
 - **"What did the audit catch?"** Silent pre-truncation dropped a relevant RAG repo;
-  the counts didn't reconcile (29 analyzed vs 12 + 16); bullets could credit the wrong
-  project; embeddings fired on token embeddings. Each has a regression test.
+  the counts didn't reconcile (29 analyzed vs 12 + 16); generated prose could credit
+  the wrong project; embeddings fired on token embeddings. Each has a regression test.
 - **"Security?"** Read-only, public data only, per-IP rate limits, JD length cap,
-  `.env` gitignored, `scripts/scan_secrets.py` in CI. The key pasted in chat was
-  removed and should be rotated.
+  `.env` gitignored, `scripts/scan_secrets.py` in CI, and resume/claim text never
+  logged or cached.
 
 ## After recording
 

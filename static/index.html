@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RepoRank - your projects, ranked for the JD</title>
-  <meta name="description" content="Paste a GitHub profile and a job description. Get your projects ranked for that role, with reasons, gaps, skipped repos and draft resume bullets." />
+  <meta name="description" content="Paste a GitHub profile and a job description. Get your projects ranked for that role, with reasons, gaps, skipped repos and verbatim README evidence facts." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0f14'/%3E%3Cpath d='M18 44V24l14 20V24' stroke='%23b6f36b' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='44' cy='36' r='6' fill='%237c9cff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -27,10 +27,10 @@
       <p class="sub">
         Paste your public GitHub profile and the job description. RepoRank reads your repos,
         scores them against what the role actually asks for, and tells you what to put on the
-        resume - with the reasons, the gaps, and <em>draft</em> bullets you verify yourself.
+        resume - with the reasons, the gaps, and <em>verbatim</em> README evidence facts.
       </p>
       <div class="pipeline" aria-hidden="true">
-        <span>github api</span><i>→</i><span>project cards</span><i>→</i><span>jd requirements</span><i>→</i><span class="hot">hybrid ranking</span><i>→</i><span>bullets</span>
+        <span>github api</span><i>→</i><span>project cards</span><i>→</i><span>jd requirements</span><i>→</i><span class="hot">hybrid ranking</span><i>→</i><span>evidence facts</span>
       </div>
     </section>
 
@@ -59,9 +59,9 @@
       </div>
       <p class="fineprint">
         Free &amp; read-only. We fetch your public repos with the GitHub API, read READMEs and
-        dependency files, and never post or write anything. Bullets are drafts, and every
-        excluded repo is listed with a reason. LLM drafting is optional - without a key it runs
-        on deterministic heuristics.
+        dependency files, and never post or write anything. Evidence facts are verbatim README
+        spans, every excluded repo is listed with a reason, and the service is fully
+        deterministic: no LLM, no provider key, no generated wording.
       </p>
     </form>
 

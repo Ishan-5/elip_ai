@@ -1,28 +1,20 @@
 """Deterministic checks that a sentence is supported by a project's own data.
 
-READMEs are untrusted input, and an LLM writing resume bullets will happily
-attribute an upstream router's features to a thin demo. These helpers are the
-last line of defence:
+READMEs are untrusted input. These helpers are the last line of defence against
+attributing an upstream router's features to a thin demo:
 
-* numbers must appear in the source text;
-* performance claims must appear in the source text;
-* a bullet that says "implemented X" is rejected when the README describes X as
-  an upstream/observed capability ("does not import", "consumes ... over HTTP",
-  a "What it proves" section) and the dependency files do not support X;
-* filler such as "Built with python." is never a bullet.
+* numbers and performance claims must appear in the source text;
+* a first-person claim that says "implemented X" is rejected when the README
+  describes X as an upstream/observed capability ("does not import", "consumes
+  ... over HTTP", a "What it proves" section) and the dependencies do not
+  support X.
 """
 from __future__ import annotations
 
 import re
 
 from .models import ProjectCard
-from .skills import is_hypothetical
 
-_NUM = re.compile(r"\d[\d,.]*")
-_CLAIM_WORDS = (
-    "accuracy", "faster", "speedup", "latency", "utilization", "throughput",
-    "cheaper", "recall", "precision", "f1", "cost", "savings", "saved",
-)
 _OUTCOME = re.compile(
     r"(?i)(?:%|\bx\b|accuracy|recall|precision|f1|latency|users|customers|downloads|"
     r"installs|requests|qps|rps|faster|reduced|cheaper|cost|savings|saved|tests?)"
@@ -39,15 +31,11 @@ _ATTRIBUTION = re.compile(
 )
 _OBSERVED_HEADING = re.compile(
     r"(?i)^\s*(?:#{1,6}\s*)?(what it proves|results|benchmarks?|observations?|findings|"
-    r"what the .* (?:does|gives)|features|why .* is better)\b"
-)
-_FILLER = re.compile(
-    r"(?i)^(?:built|created|developed|made)\s+(?:the\s+)?[\w.\-]+\s+with\s+"
-    r"[\w+#., /-]+\.?$|^built with\s+[\w+#., /-]+\.?$"
+    r"what the .* (?:does|gives)|why .* is better)\b"
 )
 # Promises, TODOs, acknowledgements and "update" notes are not project evidence.
 # A README sentence like "I will submit the actual result soon." must never become
-# a summary or a resume bullet, even though it is grounded in the README.
+# a summary or an evidence fact.
 _DANGLING = re.compile(
     r"(?i)\b(?:into|with|for|from|to|of|and|or|the|a|an|by|in|on|at|as|using|"
     r"including|that|which|like|such)\s*[.!?]?$"
@@ -85,26 +73,8 @@ _STOP = {
 }
 
 
-def numbers(text: str) -> set[str]:
-    return {n.replace(",", "").rstrip(".") for n in _NUM.findall(text or "")}
-
-
 def outcome_metric(metric: str) -> bool:
     return bool(_OUTCOME.search(metric or ""))
-
-
-def grounded_text(text: str, source: str) -> bool:
-    """Reject invented numbers or performance claims."""
-    if not text:
-        return False
-    if not numbers(text) <= numbers(source):
-        return False
-    low_source = (source or "").lower()
-    low_text = text.lower()
-    for word in _CLAIM_WORDS:
-        if word in low_text and word not in low_source:
-            return False
-    return True
 
 
 def _sections(readme: str) -> list[tuple[str, str]]:
@@ -126,9 +96,14 @@ def _sections(readme: str) -> list[tuple[str, str]]:
     return sections
 
 
+def is_observed_heading(heading: str) -> bool:
+    """True for headings that describe observed/upstream behaviour, not the build."""
+    return bool(_OBSERVED_HEADING.search(heading or ""))
+
+
 def observed_text(readme: str) -> str:
     """Text under headings like 'What it proves' / 'Results' / 'Benchmarks'."""
-    chunks = [body for heading, body in _sections(readme) if _OBSERVED_HEADING.search(heading)]
+    chunks = [body for heading, body in _sections(readme) if is_observed_heading(heading)]
     return " ".join(chunks)
 
 
@@ -189,16 +164,3 @@ def setup_prose(text: str) -> bool:
 def placeholder_text(text: str) -> bool:
     """True for promises, TODOs, acknowledgements and update notes in a README."""
     return bool(_PLACEHOLDER.search(re.sub(r"\s+", " ", text or "").strip()))
-
-
-def filler_bullet(text: str) -> bool:
-    """'Built with python.' / 'Built docs with python.' are not resume bullets."""
-    stripped = (text or "").strip().rstrip(".")
-    if _FILLER.match(stripped + "."):
-        return True
-    content = [t for t in _content_terms(stripped) if t not in {"python", "javascript", "typescript", "java", "go", "rust"}]
-    return len(content) < 3
-
-
-def hypothetical_sentence(sentence: str) -> bool:
-    return is_hypothetical(sentence)

@@ -66,7 +66,7 @@ ClaimSource = Literal["claim", "readme", "requirements.txt", "pyproject.toml", "
 
 
 class Claim(BaseModel):
-    """One resume claim. Already parsed by Elip; never sent to an LLM here."""
+    """One resume claim. Already parsed by Elip; verified deterministically here."""
 
     text: str = Field(..., min_length=1, max_length=1000)
     repo: str | None = Field(default=None, max_length=200)
@@ -87,17 +87,10 @@ class ClaimVerdict(BaseModel):
     claim_span: ClaimSpan
     evidence_spans: list[ClaimSpan] = Field(default_factory=list)
     note: str = ""
-    # "deterministic" is the default and the final authority on contradictions.
-    # "llm" means a validated LLM-judge span was used for a claim that the
-    # deterministic pass left as `not_evidenced`.
-    judge: Literal["deterministic", "llm"] = "deterministic"
     fault_type: str = "none"
 
 
 class ClaimMeta(BaseModel):
-    llm_used: bool = False
-    llm_calls: int = 0
-    llm_cost_usd: float = 0.0
     embeddings_used: bool = False
     repos_analyzed: int = 0
     elapsed_ms: int = 0
@@ -118,6 +111,21 @@ class Requirements(BaseModel):
     keywords: list[str] = Field(default_factory=list)
 
 
+class EvidenceFact(BaseModel):
+    """A README-backed fact with a verbatim span against the canonical README.
+
+    `fact` is display text (markdown markers removed). It is never generated:
+    it is the README wording with presentation characters stripped. `span` is
+    the raw substring, and `source[start:end] == span` is a tested invariant.
+    """
+
+    fact: str
+    span: str
+    source: Literal["readme"] = "readme"
+    start: int
+    end: int
+
+
 class ProjectCard(BaseModel):
     name: str
     url: str
@@ -125,6 +133,7 @@ class ProjectCard(BaseModel):
     summary: str = ""
     stack: list[str] = Field(default_factory=list)
     highlights: list[str] = Field(default_factory=list)
+    evidence_facts: list[EvidenceFact] = Field(default_factory=list)
     metrics: list[str] = Field(default_factory=list)
     links: list[str] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)
@@ -159,9 +168,8 @@ class RankedProject(BaseModel):
     matched: list[str] = Field(default_factory=list)
     missing: list[str] = Field(default_factory=list)
     evidence: list[str] = Field(default_factory=list)
+    evidence_facts: list[EvidenceFact] = Field(default_factory=list)
     reason: str = ""
-    bullets: list[str] = Field(default_factory=list)
-    bullets_are_drafts: bool = True
     needs_readme: bool = False
     weak_evidence: bool = False
     # Reverse view: is this repo in the supplied resume projects? None means no
@@ -184,7 +192,6 @@ class LeaveOffProject(BaseModel):
 
 
 class RankMeta(BaseModel):
-    llm_used: bool = False
     embeddings_used: bool = False
     repos_found: int = 0
     repos_analyzed: int = 0

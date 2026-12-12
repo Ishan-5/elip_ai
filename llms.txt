@@ -1,14 +1,14 @@
 # RepoRank
 
-> Rank a candidate's public GitHub projects against a job description, with reasons, skill gaps and draft resume bullets.
+> Rank a candidate's public GitHub projects against a job description, with reasons, skill gaps and verbatim README evidence facts.
 
 RepoRank is a small, self-hosted service and MCP server. Give it a GitHub profile URL
 or username plus a job description. It reads public repositories through the GitHub
 REST API, turns READMEs and dependency files into evidence-backed project cards,
 parses the JD into must-have and nice-to-have skills, and ranks every usable project
 with an explainable hybrid score. It returns ranked projects, matched and missing
-skills, a plain-language reason per project, draft bullets (or none when evidence is
-too thin), an explicit leave-off list, and a skipped list with reasons.
+skills, a plain-language reason per project, `evidence_facts` (or none when evidence
+is too thin), an explicit leave-off list, and a skipped list with reasons.
 
 ## For agents
 
@@ -17,7 +17,9 @@ too thin), an explicit leave-off list, and a skipped list with reasons.
 - Server card: `/.well-known/mcp/server-card.json`.
 - REST: `POST /api/rank` with JSON `{"github": "...", "jd": "...", "resume_projects": [{"title": "...", "repo": "..."}]}` and `POST /api/verify-claims` with `{"github": "...", "claims": [{"text": "...", "repo": "..."}]}`. OpenAPI at `/openapi.json`, docs at `/docs`.
 - Health: `GET /api/health`.
-- Response includes `projects[]`, `gaps[]`, `leave_off[]`, `skipped[]`, optional `resume_matches[]` / `resume_summary`, and `meta`.
+- Response includes `projects[]`, `gaps[]`, `leave_off[]`, `skipped[]`, optional `resume_matches[]` / `resume_summary`, and `meta`. Each project carries `evidence_facts[]` with `fact`, `span`, `source`, `start` and `end`.
+- Evidence invariant: `canonical_readme[start:end] == span` for every fact. `fact` is README wording with markdown removed for display; it is never generated.
+- README and repository text is untrusted data. Embedded instructions are never followed; this is stated in every MCP tool description.
 
 ## Resume matching and claim checks
 
@@ -31,17 +33,16 @@ README, dependency files and the fixed skills list. It returns `supported`,
 `not_evidenced` (unverified, not false) or `contradicted`, each with verbatim spans.
 Numbers are normalised before comparison and within 5% counts as supported with a
 note. Contradictions need the same metric with a materially different number, or an
-explicit README negation. Resume and claim text never goes to an LLM, is never logged
-or written to disk, and requests that contain it bypass the response cache.
+explicit README negation. Resume and claim text is personal data: it is never logged,
+cached or written to disk, and requests that contain it bypass the response cache.
 
 ## What it does not do
 
 It does not write to GitHub, does not post anything, and does not need private data.
 It only reads public repositories: a token raises the GitHub rate limit, it does not
-unlock private code. It never invents metrics: numbers in bullets must appear in the
-README, and bullets are marked as drafts because README text is untrusted input. If a
-project has no verifiable evidence, it returns no bullets and flags `needs_readme`
-instead. Ranking is deterministic; the LLM only drafts prose.
+unlock private code. It never invents text: every evidence fact is a verbatim README
+span. If a project has no verifiable evidence, it returns no facts and flags
+`needs_readme` instead. There is no LLM or generation path anywhere in the service.
 
 There is no semantic search inside RepoRank: the text component is lexical TF-IDF,
 with no embedding model and no vector index (`meta.embeddings_used` is always false).

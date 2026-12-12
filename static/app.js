@@ -105,17 +105,17 @@ function projectCard(p) {
           <summary>Evidence (${evidence.length})</summary>
           <ul>${evidence.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>
         </details>` : ""}
-      ${p.bullets && p.bullets.length ? `
-        <p class="draft-note">Draft bullets - verify before pasting.</p>
-        <ul class="bullets">
-          ${p.bullets.map((b) => `<li>${esc(b)}</li>`).join("")}
+      ${p.evidence_facts && p.evidence_facts.length ? `
+        <p class="fact-note">Verbatim README facts - every line is a source span, not generated.</p>
+        <ul class="facts">
+          ${p.evidence_facts.map((f) => `<li title="README[${f.start}:${f.end}]">${esc(f.fact)}</li>`).join("")}
         </ul>` : `
-        <p class="draft-note muted">No bullets: there was not enough evidence to draft a claim. Add a README with what you built and how.</p>`}
+        <p class="fact-note muted">No evidence facts: the README was too thin to support a claim. Add a README with what you built and how.</p>`}
       <div class="project-foot">
         <div class="links">
           <a href="${esc(p.url)}" target="_blank" rel="noopener">repo ↗</a>
         </div>
-        ${p.bullets && p.bullets.length ? `<button class="copy" type="button" data-copy="${p.rank}">copy drafts</button>` : ""}
+        ${p.evidence_facts && p.evidence_facts.length ? `<button class="copy" type="button" data-copy="${p.rank}">copy facts</button>` : ""}
       </div>
     </article>`;
 }
@@ -143,7 +143,7 @@ function render(data) {
 
   const meta = data.meta || {};
   const badges = [
-    `<span class="badge ${meta.llm_used ? "on" : ""}">${meta.llm_used ? "LLM drafting" : "heuristic mode"}</span>`,
+    `<span class="badge on">deterministic</span>`,
     `<span class="badge">${meta.repos_analyzed} analyzed</span>`,
     `<span class="badge">${meta.projects_displayed ?? data.projects.length} displayed</span>`,
     `<span class="badge">${meta.projects_left_off ?? (data.leave_off || []).length} left off</span>`,
@@ -223,22 +223,22 @@ function render(data) {
   resultsEl.hidden = false;
   $("#export-md").addEventListener("click", exportMarkdown);
   resultsEl.querySelectorAll("[data-copy]").forEach((btn) => {
-    btn.addEventListener("click", () => copyBullets(btn));
+    btn.addEventListener("click", () => copyFacts(btn));
   });
   resultsEl.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-async function copyBullets(btn) {
+async function copyFacts(btn) {
   const rank = Number(btn.dataset.copy);
   const p = (lastData?.projects || []).find((x) => x.rank === rank);
   if (!p) return;
-  const text = (p.bullets || []).map((b) => "- " + b).join("\n");
+  const text = (p.evidence_facts || []).map((f) => "- " + f.fact).join("\n");
   try {
     await navigator.clipboard.writeText(text);
     btn.textContent = "copied ✓";
     btn.classList.add("done");
     setTimeout(() => {
-      btn.textContent = "copy drafts";
+      btn.textContent = "copy facts";
       btn.classList.remove("done");
     }, 1600);
   } catch {
@@ -254,13 +254,13 @@ function exportMarkdown() {
     ``,
     `Profile: ${d.profile.html_url}`,
     `Role: ${d.requirements.role || "n/a"} (${d.requirements.seniority})`,
-    `Ranked with: ${d.meta.llm_used ? "LLM drafting + deterministic ranking" : "deterministic heuristics"}`,
+    `Ranked with: deterministic evidence ranking (no LLM)`,
     `Analyzed ${d.meta.repos_analyzed} repos: ${d.meta.projects_displayed ?? d.projects.length} displayed, ` +
       `${d.meta.projects_left_off ?? (d.leave_off || []).length} left off, ` +
       `${d.meta.repos_skipped ?? (d.skipped || []).length} not considered.`,
     ``,
-    `> Draft bullets are generated from README text and dependency files. Verify every claim`,
-    `> before pasting; no ranking or bullet is a substitute for your own judgement.`,
+    `> Evidence facts are verbatim README spans. No text is generated and no ranking is`,
+    `> a substitute for your own judgement.`,
     ``,
     `## Requirements`,
     `- Must-have: ${(d.requirements.must_have || []).join(", ") || "none"}`,
@@ -277,8 +277,10 @@ function exportMarkdown() {
       `Matched: ${(p.matched || []).join(", ") || "none"}`,
       `Missing: ${(p.missing || []).join(", ") || "none"}`,
       ``,
-      p.bullets && p.bullets.length ? `Draft bullets (verify):` : `No bullets: evidence too thin.`,
-      ...(p.bullets || []).map((b) => `- ${b}`),
+      p.evidence_facts && p.evidence_facts.length
+        ? `Verbatim README facts:`
+        : `No evidence facts: README too thin.`,
+      ...(p.evidence_facts || []).map((f) => `- ${f.fact}`),
     );
   });
   if (d.leave_off?.length) {
@@ -340,7 +342,7 @@ async function run() {
     const resumeNote = data.resume_matches ? ` · ${matched}/${data.resume_matches.length} resume projects matched` : "";
     setStatus(
       `Done - ${data.projects.length} projects displayed from ${data.meta.repos_analyzed} analyzed ` +
-        `in ${data.meta.elapsed_ms} ms (${data.meta.llm_used ? "LLM drafting" : "heuristics"})${resumeNote}.`,
+        `in ${data.meta.elapsed_ms} ms (deterministic)${resumeNote}.`,
       "ok",
     );
   } catch (err) {

@@ -2,8 +2,8 @@
 
     python scripts/live_check.py [github_username]
 
-Verifies the full path: GitHub -> READMEs -> cards -> JD parse -> rank -> bullets,
-and writes the raw response to .e2e.json (UTF-8) for inspection.
+Verifies the full path: GitHub -> READMEs -> cards -> JD parse -> rank -> evidence
+facts, and writes the raw response to .e2e.json (UTF-8) for inspection.
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def main() -> int:
         data = resp.json()
     wall = round(time.time() - started, 1)
     meta = data["meta"]
-    print(f"wall={wall}s llm={meta['llm_used']} cache={meta['cache_hit']}")
+    print(f"wall={wall}s embeddings={meta['embeddings_used']} cache={meta['cache_hit']}")
     print(
         f"repos: found={meta['repos_found']} analyzed={meta['repos_analyzed']} "
         f"displayed={meta['projects_displayed']}"
@@ -59,14 +59,13 @@ def main() -> int:
     for p in data["projects"][:6]:
         flag = " [needs README]" if p.get("needs_readme") else ""
         print(f"  {p['rank']}. {p['name']:<24} {p['score']:>5}  hits={','.join(p['matched'][:4])}{flag}")
-    print("\nbullets for #1:")
+    print("\nevidence facts for #1 (verbatim README spans):")
     top = data["projects"][0]
-    if top["bullets"]:
-        for b in top["bullets"]:
-            print("  -", b)
-        print("  (drafts - verify before pasting)")
+    if top["evidence_facts"]:
+        for fact in top["evidence_facts"]:
+            print(f"  - {fact['fact']}  [readme {fact['start']}:{fact['end']}]")
     else:
-        print("  (none - evidence too thin for a draft)")
+        print("  (none - evidence too thin)")
     print(f"\nleave off ({len(data.get('leave_off', []))}):")
     for p in data.get("leave_off", []):
         print(f"  - {p['name']}: {p['reason']}")

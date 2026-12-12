@@ -3,7 +3,7 @@
 Each test pins one failure class that was reproduced against real GitHub data:
 
 1. a low-star RAG repo was silently dropped before scoring;
-2. template bullets produced "Built with python.";
+2. a filler line such as "Built with python." became a fact;
 3. a thin demo was credited with an upstream router's features;
 4. "embeddings" was missed when it only appeared in requirements.txt, and was
    falsely detected from token/positional embeddings.
@@ -13,7 +13,6 @@ run offline and fast.
 """
 from __future__ import annotations
 
-from app.bullets import _usable_llm_bullet, template_bullets
 from app.extract import heuristic_card
 from app.github import Repo
 from app.grounding import attribution_conflict
@@ -126,18 +125,17 @@ def test_relevant_rag_repo_is_not_dropped_for_low_stars():
     assert ranked_names.index("rag-stress-tester") < ranked_names.index("DSA")
 
 
-def test_no_built_with_python_bullets():
+def test_no_built_with_python_evidence_fact():
     card = _card(
         "langchain-document-loaders",
         "# langchain-document-loaders\n\nBuilt with python.\n\n"
-        "A small collection of loaders for odd file formats used in a larger RAG demo. "
-        "The repository is mostly thin wrappers around upstream libraries.\n",
+        "A small collection of loaders for odd file formats used in a larger RAG demo.\n",
         deps={"requirements.txt": "langchain\npython-dotenv\n"},
         description="Document loaders",
     )
-    bullets = template_bullets(card, ["python"])
-    assert all("built with python" not in b.lower() for b in bullets)
-    assert all(not b.lower().startswith("built ") or "python" not in b.lower() for b in bullets)
+    facts = " ".join(f.fact for f in card.evidence_facts).lower()
+    assert "built with python" not in facts
+    assert all(not f.fact.lower().startswith("built ") for f in card.evidence_facts)
 
 
 def test_upstream_routewise_features_are_not_attributed_to_demo():
@@ -149,17 +147,12 @@ def test_upstream_routewise_features_are_not_attributed_to_demo():
     )
     claimed = "Built difficulty-based tier routing across cheap, mid and frontier models."
     assert attribution_conflict(claimed, card)
-    assert not _usable_llm_bullet(claimed, card)
 
-    # Template bullets must not lift a "What it proves" line into a first-person
-    # highlight either.
-    template = " ".join(template_bullets(card, ["rag"])).lower()
-    assert "tier routing" not in template
-    assert "cheap" not in template
-
-    # A claim about what the demo actually does (consume the router over HTTP) is fine.
-    honest = "Built a standalone RAG Q&A assistant that consumes a hosted router over HTTP."
-    assert _usable_llm_bullet(honest, card)
+    # A "What it proves" line describes observed upstream behaviour, so it must
+    # not become a first-person evidence fact either.
+    facts = " ".join(f.fact for f in card.evidence_facts).lower()
+    assert "tier routing" not in facts
+    assert "cheap" not in facts
 
 
 def test_embeddings_from_dependency_file_not_readme():
@@ -185,7 +178,7 @@ def test_token_embeddings_are_not_retrieval_embeddings():
     assert "embeddings" not in card.stack
 
 
-def test_readme_promises_never_become_summary_or_bullets():
+def test_readme_promises_never_become_summary_or_evidence_facts():
     card = _card(
         "neuraltalk2",
         "# neuraltalk2\n\nRecurrent Neural Network captions your images. "
@@ -196,9 +189,9 @@ def test_readme_promises_never_become_summary_or_bullets():
         description="Efficient Image Captioning code in Torch",
     )
     assert "submit" not in card.summary.lower()
-    bullets = template_bullets(card, ["deep learning"])
-    assert all("submit" not in b.lower() for b in bullets)
-    assert all(not b.lower().startswith("i will") for b in bullets)
+    facts = " ".join(f.fact for f in card.evidence_facts).lower()
+    assert "submit" not in facts
+    assert all(not f.fact.lower().startswith("i will") for f in card.evidence_facts)
 
 
 def test_every_analyzed_repo_is_displayed_or_left_off():

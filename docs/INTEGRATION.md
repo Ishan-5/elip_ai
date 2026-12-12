@@ -43,11 +43,15 @@ Response (trimmed):
       "missing": ["agents"],
       "reason": "Directly hits 3/4 must-haves (python, rag, llm evals); live demo.",
       "evidence": ["README: hybrid BM25 + pgvector retrieval", "requirements.txt: pgvector"],
-      "bullets": [
-        "Built a cited RAG app over personal notes with hybrid BM25 + pgvector retrieval.",
-        "Raised retrieval quality to 94% recall@5 on a 200-question internal eval."
+      "evidence_facts": [
+        {
+          "fact": "Hybrid BM25 + pgvector retrieval with per-answer citations.",
+          "span": "**Hybrid BM25 + pgvector retrieval** with per-answer citations.",
+          "source": "readme",
+          "start": 214,
+          "end": 276
+        }
       ],
-      "bullets_are_drafts": true,
       "needs_readme": false
     }
   ],
@@ -61,7 +65,7 @@ Response (trimmed):
      "reason": "archived by the owner"}
   ],
   "meta": {
-    "llm_used": true,
+    "embeddings_used": false,
     "repos_found": 24,
     "repos_analyzed": 20,
     "projects_displayed": 12,
@@ -75,7 +79,7 @@ Where Elip can use each field:
 
 | Field | Use in the product |
 |---|---|
-| `projects[].rank` + `bullets` | Order the "projects" section when tailoring a resume; show bullets as drafts the candidate edits |
+| `projects[].rank` + `evidence_facts` | Order the "projects" section when tailoring a resume; show each fact with its verbatim source span so nothing is taken on trust |
 | `projects[].reason` | The "why this fit" line the product already promises on every match |
 | `projects[].matched` / `missing` | Concrete evidence and coaching per project |
 | `projects[].evidence` | Show *why* a skill was credited (README line or dependency) |
@@ -84,8 +88,8 @@ Where Elip can use each field:
 | `skipped[]` | Auditability: forks, archived/empty repos and cap overflows are never silently dropped |
 | `requirements.must_have` | Sanity-check Elip's own JD parse before ranking resumes |
 
-Latency: ~2-8s cold (network + optional LLM drafting), <1s warm from the response
-cache. The endpoint is read-only and safe to retry (per-IP rate limited).
+Latency: ~2-8s cold (network + README ingestion), <1s warm from the response cache.
+The endpoint is read-only and safe to retry (per-IP rate limited).
 
 ## 2. MCP tool (the "drop-in agent" story)
 
@@ -106,8 +110,8 @@ agent can call it mid-conversation.
 
 Tools exposed:
 
-- `rank_projects_for_jd(github, jd, top_n)` - ranked projects + reasons + draft bullets + gaps
-- `get_github_projects(github, limit)` - structured project cards
+- `rank_projects_for_jd(github, jd, top_n)` - ranked projects + reasons + verbatim evidence facts + gaps
+- `get_github_projects(github, limit)` - structured project cards with evidence facts
 
 Example agent turn:
 
@@ -127,23 +131,23 @@ describes the service for machine readers - the same conventions Elip uses.
 The ranking core has no web dependency:
 
 ```python
-from app.extract import build_cards, enrich_cards_with_llm
-from app.jd import heuristic_requirements, enrich_requirements_with_llm
+from app.extract import build_cards
+from app.jd import heuristic_requirements
 from app.rank import rank_projects, global_gaps, leave_off_projects
 
 cards = build_cards(repos)                 # repos already fetched by Elip
-req = heuristic_requirements(jd_text)      # or enrich_requirements_with_llm(...)
+req = heuristic_requirements(jd_text)
 ranked = rank_projects(cards, req)         # deterministic, explainable
 ```
 
-Deterministic ranking means Elip's evals can assert on it without paying for tokens.
+Determinism means Elip's evals can assert on exact output with no model calls.
 
 ## Why this is a good fit (mapped to the JD)
 
-- **LLM agents with tools + memory** -> MCP server; the LLM only drafts prose, never decides the ranking.
+- **Agents with tools + memory** -> MCP server that returns verbatim evidence the agent can cite, rather than prose it has to trust.
 - **Retrieval, ranking, personalisation** -> hybrid skill-coverage + TF-IDF ranker, per-project explanations.
 - **Search over a changing corpus** -> GitHub ingestion with TTL + response cache and a canonicalised skill taxonomy. The ranker is lexical TF-IDF, *not* semantic search; do not claim embeddings it does not have.
-- **Evaluate and improve LLM output quality** -> `evals/` with hit@3 plus naive baselines, and bullet validation that rejects ungrounded numbers, attribution conflicts and filler.
+- **Evaluate quality** -> `evals/` with hit@3 plus naive baselines, and span-invariant tests that reject any fact not found verbatim in its source.
 - **Ship backend features to production** -> FastAPI + OpenAPI + Docker + health checks + CI + rate limiting.
 
 ## Honesty notes (say these out loud in an interview)
@@ -152,8 +156,8 @@ Deterministic ranking means Elip's evals can assert on it without paying for tok
   is 3/3. On this set the hybrid ties TF-IDF-only; both beat stars/recency/random. It
   is a smoke/regression gate, not proof of real-world accuracy. `evals/labels.json` is
   the path to independent labels.
-- Bullets are **drafts** generated from untrusted README text. RepoRank rejects
-  unsupported claims and returns no bullets when evidence is thin.
+- Evidence facts are **verbatim README spans**, not generated prose. RepoRank rejects
+  unsupported claims and returns no facts when evidence is thin.
 - The repo **reports** what it skipped and why. Silent truncation was the original bug.
 - **Public data only** (a token only raises the rate limit) and **no embedding model**:
   text relevance is TF-IDF, so this is not semantic search. If Elip needs semantic
@@ -166,9 +170,9 @@ Deterministic ranking means Elip's evals can assert on it without paying for tok
    and every project lists the evidence behind each matched skill."
 3. Show the leave-off and skipped panels: "it tells you what to leave off, and every
    repo it didn't consider has a reason."
-4. Show a project with no bullets: "when evidence is thin it says 'add a README'
+4. Show a project with no evidence facts: "when evidence is thin it says 'add a README'
    instead of inventing a claim."
-5. Copy the draft bullets, hit Export .md.
+5. Open a fact's span, then hit Export .md.
 6. Close with: "the same thing is available as an MCP tool or a REST endpoint, so your
    agent could add it as a tool and call it the moment a candidate pastes a GitHub link."
 

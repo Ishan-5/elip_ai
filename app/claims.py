@@ -4,8 +4,7 @@ Rules baked in here:
 
 * extraction is deterministic: numeric mentions plus tool/library names from a
   vocabulary built from the README, dependency manifests and the fixed skill
-  list. Claim text is never sent to an LLM. If an LLM is ever added, the claim
-  must be delimited as data, never spliced into instructions.
+  list. Claim text is user data, never an instruction.
 * numbers are normalised before comparison: ``3.86x`` == ``3.86×``,
   ``~50%`` == ``50%``, ``2,588`` == ``2588``. A value within 5% relative of the
   README's value is ``supported`` with a note.

@@ -27,8 +27,9 @@ app = FastAPI(
     default_response_class=UTF8JSONResponse,
     description=(
         "Paste a GitHub profile + a job description. Get your projects ranked for that "
-        "role, with reasons, skill gaps, an explicit leave-off list, and *draft* resume "
-        "bullets. Ranking is deterministic; the LLM only drafts prose."
+        "role, with reasons, skill gaps, an explicit leave-off list, and verbatim "
+        "evidence facts. Every result is deterministic and README-grounded: no LLM, no "
+        "generated wording."
     ),
 )
 
@@ -108,8 +109,8 @@ async def rate_limit_middleware(request: Request, call_next):
 async def health() -> dict:
     return {
         "status": "ok",
-        "llm_enabled": settings.llm_enabled,
-        "model": settings.groq_model if settings.llm_enabled else None,
+        "deterministic": True,
+        "embeddings_used": False,
         "github_token": bool(settings.github_token),
         "max_repos": settings.max_repos,
         "max_analyze": settings.max_analyze,
@@ -161,7 +162,7 @@ async def server_card() -> JSONResponse:
             "description": (
                 "Rank a candidate's public GitHub projects against a job description. "
                 "Returns ranked projects with reasons, skill gaps, an explicit leave-off "
-                "list and draft resume bullets. Ranking is deterministic."
+                "list and verbatim README evidence facts. Ranking is deterministic."
             ),
             "transport": {"type": "stdio", "command": "python", "args": ["mcp_server.py"]},
             "tools": [

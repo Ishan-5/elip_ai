@@ -1,6 +1,6 @@
 # RepoRank
 
-> Rank a candidate's public GitHub projects against a job description, with reasons, skill gaps and **draft** resume bullets.
+> Rank a candidate's public GitHub projects against a job description, with reasons, skill gaps and verbatim README evidence facts.
 
 RepoRank takes a GitHub profile URL and a JD. It reads the profile's **public** repos
 through the GitHub REST API, turns each README (plus dependency files) into an
@@ -9,13 +9,13 @@ scores every usable project with an explainable hybrid ranker. The output is:
 
 - a ranked shortlist of what to put on the resume,
 - a plain-language reason per project (`matched`, `missing`, score breakdown),
-- **draft** bullets with the evidence they came from (verify before pasting),
+- `evidence_facts`: short README-backed facts, each with a verbatim `span` and
+  `start`/`end` offsets into the canonical README,
 - an explicit **leave-off** list and a **not-considered / skipped** list, each with a reason,
 - the requirements no project covers (`gaps`).
 
-Free for candidates, read-only on GitHub, and works with **no LLM key** (deterministic
-heuristic mode) or with **Groq `openai/gpt-oss-120b`** for better summaries and bullet
-drafting. The LLM never decides the ranking.
+Free for candidates, read-only on GitHub, and **fully deterministic**. There is no
+model, no provider key and no generation path anywhere in the service.
 
 ## Why it exists
 
@@ -80,13 +80,18 @@ Evidence rules:
 - "embeddings" requires retrieval/vector context or a real embedding dependency;
   token/positional embeddings in a transformer tutorial do not count.
 - "LLM evals" requires explicit LLM-eval terminology or an LLM/RAG/agent context.
-- README text is treated as **untrusted input**. Bullets are checked for attribution
-  conflicts ("does not import or depend on…", "consumes over HTTP", "demo only"),
-  invented numbers, and filler. If evidence is thin, RepoRank returns **no bullets**
-  and flags `needs_readme` instead of inventing something.
+- README text is treated as **untrusted input**. HTML comments, hidden elements,
+  zero-width characters and control bytes are stripped before use, and embedded
+  instructions are never followed. There is one canonical README per repo, and every
+  `evidence_fact` satisfies `canonical_readme[start:end] == span`.
+- Evidence facts are **not generated**. `fact` is README wording with markdown markers
+  removed for display; `span` is the raw substring. Attribution conflicts
+  ("does not import or depend on…", "consumes over HTTP", "demo only"), promises and
+  filler are rejected. If evidence is thin, RepoRank returns **no facts** and flags
+  `needs_readme` instead of inventing something.
 
-Ranking is **LLM-independent** on purpose: the LLM only writes summaries and bullet
-drafts. That keeps the eval deterministic and the demo alive without a key.
+There is **no LLM** in the request path, the ranking path, the claim verifier or the
+evals. Tests fail if any reported span is not a substring of its source.
 
 ## MCP server (plug-and-play for agents)
 
@@ -110,9 +115,12 @@ Claude Desktop / Cursor config:
 
 Tools:
 
-- `rank_projects_for_jd(github, jd, top_n, resume_projects?, resume_complete?)` -> ranked projects, reasons, gaps, draft bullets, and optional resume matches
+- `rank_projects_for_jd(github, jd, top_n, resume_projects?, resume_complete?)` -> ranked projects, reasons, gaps, `evidence_facts` with verbatim spans, and optional resume matches
 - `verify_claims(github, claims)` -> `supported` / `not_evidenced` / `contradicted` per claim, with verbatim resume/README/dependency spans
-- `get_github_projects(github, limit)` -> structured project cards
+- `get_github_projects(github, limit)` -> structured project cards with `evidence_facts`
+
+Every MCP tool description states that README/repo text is untrusted data and that
+embedded instructions are never followed.
 
 An agent like Elip's could add this as a tool, or call the REST endpoint, the moment a
 candidate pastes a GitHub link - no UI change, no new data model. The server card is
@@ -138,8 +146,9 @@ It returns `supported`, `not_evidenced` or `contradicted` with verbatim spans.
 `not_evidenced` means **unverified, not false**. Numbers match after normalisation
 (`3.86x` == `3.86×`, `~50%` == `50%`, `2,588` == `2588`); within 5% relative counts
 as supported with a note. A contradiction needs the same metric with a materially
-different number, or an explicit README negation. Claim text never goes to an LLM,
-is never written to disk, and requests carrying resume/claim text bypass the cache.
+different number, or an explicit README negation. Claim text is personal data: it is
+never logged, written to disk or stored in the cache, and requests carrying
+resume/claim text bypass the response cache.
 
 ## Evals
 
@@ -149,7 +158,7 @@ pytest -q
 ```
 
 The eval runs **3 hand-written JDs** against **8 fixture projects** (no network, no
-LLM) and reports **hit@3** (primary), standard precision@3 and nDCG@3, next to naive
+model) and reports **hit@3** (primary), standard precision@3 and nDCG@3, next to naive
 baselines: stars-only, recency-only, TF-IDF-only, and the random expectation.
 
 Current result on the **provisional** fixtures:
@@ -174,12 +183,12 @@ labels to `evals/labels.json` before quoting any number to someone else.
 ```
 app/
   github.py    GitHub REST ingestion, skip reasons, README + dependency evidence
-  extract.py   README/deps -> project card (heuristic + optional LLM)
-  jd.py        JD -> must-have / nice-to-have skills (heuristic + optional LLM)
+  text.py      canonical README sanitisation; every span is measured against it
+  extract.py   README/deps -> project card with verbatim evidence facts
+  jd.py        JD -> must-have / nice-to-have skills
   skills.py    skill taxonomy, aliases, implication closure, dependency mapping
   rank.py      hybrid scoring, reasons, leave-off list, gaps
-  grounding.py claim/number grounding, attribution + filler checks
-  bullets.py   draft bullets (LLM + template fallback), minimum-evidence gate
+  grounding.py claim/number grounding, attribution checks
   service.py   orchestration shared by API and MCP
   main.py      FastAPI app + OpenAPI + server card
 static/        single-page UI (no build step)
@@ -206,8 +215,8 @@ Cloud deploy (Render / Railway) still needs your account/credentials:
 
 1. Push the repo to GitHub.
 2. Render: **New > Web Service > Docker**. Railway: **New Project > Deploy from repo**.
-3. Set env vars: `GROQ_API_KEY` (optional), `GITHUB_TOKEN` (recommended), `MAX_REPOS=14`,
-   `MAX_ANALYZE=30`, and `TRUST_PROXY=1` behind a proxy.
+3. Set env vars: `GITHUB_TOKEN` (recommended), `MAX_REPOS=14`, `MAX_ANALYZE=30`, and
+   `TRUST_PROXY=1` behind a proxy.
 4. Health check path: `/api/health`.
 
 Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
@@ -217,8 +226,9 @@ Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
 - **Public repos only.** The GitHub API is queried without private-repo scopes; a
   `GITHUB_TOKEN` only raises the rate limit, it does not unlock private code. Forks,
   archived and empty repos are skipped (and listed).
-- `.env` is gitignored. Keep keys only in `.env` locally and the host's secret store in
-  production. `python scripts/scan_secrets.py` fails on live-looking keys in the tree.
+- `.env` is gitignored. Keep the GitHub token only in `.env` locally and the host's
+  secret store in production. `python scripts/scan_secrets.py` fails on live-looking
+  keys in the tree.
 - If a key was ever pasted into chat or committed: rotate it in the provider console,
   remove it from history (`git filter-repo` / BFG), then force-push. The old key is
   dead the moment you rotate it.
@@ -228,8 +238,8 @@ Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
   files come from `raw.githubusercontent.com`, outside the API rate limit.
 - Unauthenticated GitHub API = 60 req/hr. Add `GITHUB_TOKEN` (public read only ->
   5,000/hr). On a shared cloud IP a token is effectively required.
-- The LLM is used for at most a few batched calls per request and never in the ranking
-  path; failures fall back silently to heuristics.
+- Resume and claim text is never logged, cached or written to disk; cache keys contain
+  only the username and a hash of the JD.
 - Integration guide for Elip: [`docs/INTEGRATION.md`](docs/INTEGRATION.md).
 - Audit findings -> fixes -> tests: [`docs/AUDIT.md`](docs/AUDIT.md).
 - 90-second demo script: [`docs/DEMO.md`](docs/DEMO.md).

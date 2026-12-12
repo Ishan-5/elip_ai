@@ -1,14 +1,13 @@
-"""Reproduce the audit findings against a real profile (deterministic path only).
+"""Reproduce the audit findings against a real profile.
 
     python scripts/repro_profile.py Ishan-5
 
-This runs the *same* deterministic pipeline the API uses, but with the LLM
-enrichment disabled, so it isolates the matcher/ranker:
+This runs the *same* deterministic pipeline the API uses:
 
   - every public repo GitHub returned and why it was skipped
   - the canonical skill stack per repo (README + dependency evidence)
   - global ranking, the displayed shortlist, and the explicit leave-off list
-  - draft bullets, or none when evidence is too thin
+  - verbatim evidence facts, or none when evidence is too thin
 """
 from __future__ import annotations
 
@@ -20,7 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from app.bullets import template_bullets  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.extract import build_cards  # noqa: E402
 from app.github import attach_evidence, fetch_profile_bundle, parse_username  # noqa: E402
@@ -75,11 +73,10 @@ async def main() -> int:
         print(f"\n#{project.rank:<2} {project.name}  score={project.score}  skills={project.breakdown.skills}")
         print(f"    matched: {project.matched}")
         print(f"    missing: {project.missing}")
-        bullets = template_bullets(card, project.matched)
-        if not bullets:
-            print("    bullets: (none - evidence too thin for a draft)")
-        for bullet in bullets:
-            print(f"      - {bullet}")
+        if not card.evidence_facts:
+            print("    evidence_facts: (none - evidence too thin)")
+        for fact in card.evidence_facts:
+            print(f"      - {fact.fact}  [readme {fact.start}:{fact.end}]")
 
     print(f"\n=== leave off ({len(leave_off_projects(ranked, cards, displayed))}) ===")
     for item in leave_off_projects(ranked, cards, displayed):

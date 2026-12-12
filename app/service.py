@@ -13,15 +13,12 @@ with a reason instead of vanishing.
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import time
 
-from .bullets import can_write_bullets, llm_bullets, template_bullets
-from .claim_judge import estimate_cost, verify_claim_with_judge
 from .claims import verify_claim
 from .config import settings
-from .extract import build_cards, enrich_cards_with_llm
+from .extract import build_cards
 from .github import (
     GithubError,
     Skipped,
@@ -29,7 +26,7 @@ from .github import (
     fetch_profile_bundle,
     parse_username,
 )
-from .jd import enrich_requirements_with_llm, heuristic_requirements
+from .jd import heuristic_requirements
 from .models import (
     Claim,
     ClaimMeta,
@@ -114,8 +111,6 @@ async def analyze_github(github: str) -> tuple[GithubProfile, list[ProjectCard]]
         raise GithubError("No public, non-fork repositories found for this profile.")
     await attach_evidence(username, repos)
     cards = build_cards(repos)
-    if settings.llm_enabled:
-        await enrich_cards_with_llm(cards)
     return _profile_model(profile), cards
 
 
@@ -159,19 +154,7 @@ async def rank_for_jd(
         raise GithubError("Could not build project cards from this profile.")
 
     req: Requirements = heuristic_requirements(jd)
-    llm_used = False
     notes: list[str] = []
-
-    if settings.llm_enabled:
-        extract_ok, jd_ok = await asyncio.gather(
-            enrich_cards_with_llm(cards),
-            enrich_requirements_with_llm(req, jd),
-        )
-        llm_used = bool(extract_ok or jd_ok)
-        if not llm_used:
-            notes.append("LLM call failed; used deterministic heuristics.")
-    else:
-        notes.append("LLM disabled (no GROQ_API_KEY): heuristic mode.")
 
     ranked = rank_projects(cards, req)
     gaps = global_gaps(ranked, req)
@@ -229,21 +212,10 @@ async def rank_for_jd(
                 "'unmatched', not 'missing'."
             )
 
-    bullets_map: dict[str, list[str]] = {}
-    if settings.llm_enabled:
-        try:
-            bullets_map = await llm_bullets(cards, shortlist, req.role, req.must_have)
-        except Exception:  # noqa: BLE001 - bullets are cosmetic, never fail the request
-            bullets_map = {}
-
-    no_bullets = 0
     for index, project in enumerate(shortlist, start=1):
         project.rank = index
         card = by_name.get(project.name)
-        project.bullets = (
-            bullets_map.get(project.name)
-            or (template_bullets(card, project.matched) if card else [])
-        )
+        project.evidence_facts = list(card.evidence_facts) if card else []
         if resume_projects:
             if project.name in matched_repos:
                 project.resume_status = "matched"
@@ -253,8 +225,6 @@ async def rank_for_jd(
                 project.resume_status = "missing"
             else:
                 project.resume_status = "unmatched"
-        if not project.bullets:
-            no_bullets += 1
 
     # Repos beyond the analysis cap and repos GitHub told us to skip both go in
     # one honest "not considered" bucket.
@@ -273,9 +243,11 @@ async def rank_for_jd(
             )
         )
 
-    if no_bullets:
+    thin = sum(1 for project in shortlist if not project.evidence_facts)
+    if thin:
         notes.append(
-            f"{no_bullets} shortlisted project(s) have no bullets because the evidence was too thin."
+            f"{thin} shortlisted project(s) have no verbatim evidence facts because the "
+            "README evidence was too thin."
         )
     notes.append(
         f"Analyzed {len(cards)} repos: {len(shortlist)} displayed, "
@@ -293,7 +265,6 @@ async def rank_for_jd(
         resume_matches=resume_matches,
         resume_summary=resume_summary,
         meta=RankMeta(
-            llm_used=llm_used,
             embeddings_used=False,
             repos_found=profile.public_repos,
             repos_analyzed=len(cards),
@@ -348,17 +319,13 @@ def _resolve_claim_card(
 async def verify_claims_for_profile(github: str, claims: list[Claim]) -> ClaimReport:
     """Verify already-parsed resume claims against a public GitHub profile.
 
-    The deterministic verifier runs first. The optional LLM judge is consulted
-    only for claims it leaves as ``not_evidenced``, and a judge span must be an
-    exact README substring. Claim text is sent one claim at a time, never as a
-    full resume, and the disk cache is keyed by a hash rather than the text.
+    Verification is deterministic: every verdict is backed by a verbatim span of
+    the claim, the canonical README, or a dependency manifest. Claim text is
+    personal data; it is never logged, cached or written to disk.
     """
     started = time.perf_counter()
     profile, cards = await analyze_github(github)
     verdicts: list[ClaimVerdict] = []
-    llm_used = False
-    llm_calls = 0
-    llm_cost = 0.0
     for claim in claims:
         card, reason = _resolve_claim_card(claim, cards)
         if card is None:
@@ -372,26 +339,16 @@ async def verify_claims_for_profile(github: str, claims: list[Claim]) -> ClaimRe
                 )
             )
             continue
-        verdict, outcome = await verify_claim_with_judge(claim.text, card)
+        verdict = verify_claim(claim.text, card)
         verdict.repo = card.name
-        llm_used = llm_used or outcome.used
-        llm_calls += outcome.calls
-        llm_cost += estimate_cost(outcome.usage)
         verdicts.append(verdict)
 
-    notes: list[str] = []
-    if not settings.llm_enabled:
-        notes.append("LLM judge disabled (no GROQ_API_KEY): deterministic only.")
     return ClaimReport(
         profile=_profile_model(profile),
         claims=verdicts,
         meta=ClaimMeta(
-            llm_used=llm_used,
-            llm_calls=llm_calls,
-            llm_cost_usd=round(llm_cost, 6),
             embeddings_used=False,
             repos_analyzed=len(cards),
             elapsed_ms=int((time.perf_counter() - started) * 1000),
-            notes=notes,
         ),
     )

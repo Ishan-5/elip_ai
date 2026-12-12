@@ -2,7 +2,7 @@
 
 The score is intentionally explainable: every component is reported back so the
 UI (and the eval suite) can show *why* a project was ranked where it was. The
-ranker never sees the LLM's prose; it only sees deterministic evidence.
+ranker only sees deterministic, source-grounded evidence.
 """
 from __future__ import annotations
 
@@ -167,6 +167,7 @@ def rank_projects(cards: list[ProjectCard], req: Requirements) -> list[RankedPro
                 matched=matched,
                 missing=missing,
                 evidence=list(dict.fromkeys(_evidence_for(s, card) for s in matched))[:8],
+                evidence_facts=list(card.evidence_facts),
                 needs_readme=card.needs_readme,
                 weak_evidence=card.weak_evidence,
             )

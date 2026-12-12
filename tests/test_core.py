@@ -8,6 +8,7 @@ from app.jd import heuristic_requirements
 from app.models import ProjectCard
 from app.rank import global_gaps, rank_projects
 from app.skills import canonicalize, dependency_skills, extract_skills
+from app.text import canonicalize_readme
 from evals.fixtures import JDS, PROFILES
 
 
@@ -190,7 +191,7 @@ pip install demo
     assert card.metrics
     assert len(card.highlights) >= 1
     assert card.summary
-    assert card.readme_chars == len(readme)
+    assert card.readme_chars == len(canonicalize_readme(readme))
 
 
 def test_heuristic_card_reads_dependency_evidence():
