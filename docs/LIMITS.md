@@ -74,8 +74,8 @@ RepoRank is deliberately small and deterministic. These are the things it does
   the JD; resume content never enters a cache key.
 - Request bodies are capped (`MAX_JD_CHARS`, resume/claim caps) and rejected
   with a machine-readable error code beyond the cap.
-- `data/` is gitignored and holds only personal fixtures. Tests use synthetic
-  fixtures.
+- `data/` is gitignored, apart from the synthetic `data/claims.template.csv`; it
+  holds only personal fixtures. Tests use synthetic fixtures.
 
 ## Auth and hosting
 

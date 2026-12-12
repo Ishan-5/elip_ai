@@ -163,9 +163,9 @@ project cards, drafts a resume bullet with a deliberately wrong number, shows
 corrected, README-backed bullet:
 
 ```bash
-python demo/assistant_sim.py --fixture                        # offline, no network
+python demo/assistant_sim.py --fixture                         # offline, no network
 python demo/assistant_sim.py --github karpathy --repo nanochat  # live repo mode
-python demo/assistant_sim.py octocat                          # whole public profile
+python demo/assistant_sim.py octocat                           # whole public profile
 ```
 
 `--repo` fetches one repository, finds the first README number that can be
