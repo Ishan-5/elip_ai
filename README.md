@@ -2,19 +2,18 @@
 
 > Rank a candidate's public GitHub projects against a job description, with reasons, skill gaps and verbatim README evidence facts.
 
-RepoRank takes a GitHub profile URL and a JD. It reads the profile's **public** repos
-through the GitHub REST API, turns each README (plus dependency files) into an
-evidence-backed project card, parses the JD into must-have / nice-to-have skills, and
-scores every usable project with an explainable hybrid ranker. The output is:
+**What this is**
 
-- a ranked shortlist of what to put on the resume,
-- a plain-language reason per project (`matched`, `missing`, score breakdown),
-- `evidence_facts`: short README-backed facts, each with a verbatim `span` and
-  `start`/`end` offsets into the canonical README,
-- an explicit **leave-off** list and a **not-considered / skipped** list, each with a reason,
-- the requirements no project covers (`gaps`).
+1. A deterministic REST + MCP service that ranks a candidate's **public** GitHub projects against a job description.
+2. It returns ranked project cards, per-requirement reasons, skill gaps, and README-backed `evidence_facts` with verbatim spans and offsets.
+3. It also checks resume claims as `supported`, `not_evidenced` or `contradicted`, quoting the exact README line.
+4. There is **no LLM** anywhere: no provider key, no generation path, no embeddings; every output is computed and reproducible.
+5. Read-only on GitHub, one FastAPI process, and the same service speaks REST under `/v1` and MCP at `/mcp`.
 
-Free for candidates, read-only on GitHub, and **fully deterministic**. There is no
+The ranked output contains a shortlist, a plain-language reason per project
+(`matched`, `missing`, score breakdown), an explicit **leave-off** list and a
+**skipped** list with a reason for every repo, and the requirements no project
+covers (`gaps`). It is free for candidates and fully deterministic: there is no
 model, no provider key and no generation path anywhere in the service.
 
 ## Why it exists
@@ -46,6 +45,13 @@ curl -X POST http://127.0.0.1:8000/v1/rank \
 ```
 
 API docs: http://127.0.0.1:8000/docs
+
+Two no-setup checks (the demo runs offline):
+
+```bash
+python demo/assistant_sim.py --fixture
+python -m evals.run_eval
+```
 
 ## How the ranking works
 
@@ -157,8 +163,15 @@ project cards, drafts a resume bullet with a deliberately wrong number, shows
 corrected, README-backed bullet:
 
 ```bash
-python demo/assistant_sim.py octocat
+python demo/assistant_sim.py --fixture                        # offline, no network
+python demo/assistant_sim.py --github karpathy --repo nanochat  # live repo mode
+python demo/assistant_sim.py octocat                          # whole public profile
 ```
+
+`--repo` fetches one repository, finds the first README number that can be
+contradicted when altered and supported when quoted verbatim, shows the wrong draft
+failing, then shows the corrected bullet passing. If the repo has no such number it
+says so and exits instead of inventing one.
 
 The web UI has the same check: paste claims into **Check resume claims** and the page
 calls `POST /v1/verify-claims` and renders each verdict with its verbatim spans.
@@ -221,9 +234,17 @@ resume/claim text bypass the response cache.
 ## Evals
 
 ```bash
-python -m evals.run_eval
+python -m evals.run_eval                 # ranking fixtures + baselines
+python -m evals.run_claims --github me   # your labels in data/claims.csv
 pytest -q
 ```
+
+`evals.run_claims` reads a gitignored `data/claims.csv`
+(`claim,repo,expected_verdict`) and reports the **false-contradicted rate**,
+**false-supported rate**, share of `not_evidenced`, per-fault-type counts and a
+confusion table. It never prints claim text and has **no pass/fail gate**: a small
+hand-labelled file is a sanity check, not a benchmark. Start from the synthetic
+`data/claims.template.csv`.
 
 ## Smoke test and MCP Inspector
 
@@ -234,7 +255,9 @@ python scripts/smoke.py --github octocat
 ```
 
 It calls the three primary tools over REST (`/v1/projects`, `/v1/evidence`,
-`/v1/verify-claims`) and prints PASS/FAIL per check. Add `--api-key` (or set
+`/v1/verify-claims`) and prints PASS/FAIL per check. The evidence check asks
+`octocat/Spoon-Knife` for `forking`, fetches the raw README, and fails unless
+`readme[start:end] == span` for at least one returned chunk. Add `--api-key` (or set
 `REPORANK_API_KEY`) when auth is enabled.
 
 To try the MCP endpoint by hand, run `npx @modelcontextprotocol/inspector`, choose
@@ -306,6 +329,8 @@ Cloud deploy (Render / Railway) still needs your account/credentials:
 4. Health check path: `/v1/health`.
 
 Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
+Step-by-step env vars, keyless demo mode and the exact checks to run after deploy are
+in [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
 ## Security and limits
 

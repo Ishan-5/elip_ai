@@ -234,6 +234,35 @@ ranked = rank_projects(cards, req)         # deterministic, explainable
 
 Determinism means Elip's evals can assert on exact output with no model calls.
 
+## A 5-minute integration test
+
+No account, no key, no code change:
+
+```bash
+# 1. start it (or point at a deployed host)
+uvicorn app.main:app --port 8000
+
+# 2. REST: does a real public profile come back with balanced counts?
+curl "http://127.0.0.1:8000/v1/projects?github=octocat&limit=3"
+
+# 3. REST: is a quoted README line supported, and an invented one contradicted?
+curl -X POST http://127.0.0.1:8000/v1/verify-claims \
+  -H "Content-Type: application/json" \
+  -d '{"github":"octocat","claims":[{"text":"forking","repo":"Spoon-Knife"}]}'
+
+# 4. all three primary tools over REST, with span verification
+python scripts/smoke.py --github octocat
+
+# 5. the same service over MCP
+python mcp_server.py            # stdio
+python mcp_server.py --http     # or connect to /mcp with the Inspector
+```
+
+Pass criteria: step 2 returns `meta.counts.balanced == true`; step 3 returns a
+verdict with a verbatim span; step 4 prints four PASS lines; step 5 lists the five
+tools. If a check fails, add `--api-key` when `REPORANK_API_KEY` is set, and check
+`/v1/health` first.
+
 ## Why this is a good fit (mapped to the JD)
 
 - **Agents with tools + memory** -> MCP server that returns verbatim evidence the agent can cite, rather than prose it has to trust.
