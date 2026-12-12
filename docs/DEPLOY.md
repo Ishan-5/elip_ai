@@ -25,6 +25,12 @@ curl http://127.0.0.1:8000/v1/health
 5. Instance: the free/Starter tier is enough for a demo. One process is the
    supported shape because rate limits and the response cache are in-process.
 
+`render.yaml` overrides the image's `CMD` with
+`uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}`, because Render
+forwards traffic to `$PORT` (default `10000`) while a local `docker run` uses
+`8000`. The secrets (`GITHUB_TOKEN`, `REPORANK_API_KEY`) are `sync: false`, so
+Render prompts for them and never stores them in Git.
+
 Railway: **New Project > Deploy from repo**; it also detects the `Dockerfile` and
 listens on `PORT`/8000. Fly: `fly launch` and use the same env vars.
 
