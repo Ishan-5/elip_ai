@@ -77,10 +77,24 @@ RepoRank is deliberately small and deterministic. These are the things it does
 - `data/` is gitignored and holds only personal fixtures. Tests use synthetic
   fixtures.
 
+## Auth and hosting
+
+- The only auth is an optional **static bearer key** (`REPORANK_API_KEY`). There is no
+  OAuth. An MCP client that only supports OAuth (some hosted connectors) cannot attach
+  that key to `/mcp`; use stdio, a client that sends custom headers, or a keyless demo
+  deploy (below).
+- Recommended public demo: leave `REPORANK_API_KEY` unset, set a server-side
+  `GITHUB_TOKEN`, and keep strict `RATE_LIMIT_PER_MIN` / `RATE_LIMIT_PER_DAY`. The
+  token stays on the server and is never returned to a caller.
+- Rate limits are in-memory and per instance. A restart resets them and a second
+  instance has its own buckets. They damp abuse; they are not a security boundary.
+- `TRUST_PROXY=1` trusts the first `X-Forwarded-For` value. Only set it behind a proxy
+  that overwrites the header; otherwise any caller can spoof its apparent IP.
+
 ## Not built (on purpose)
 
-- No authentication beyond an optional bearer API key, no multi-tenant storage,
-  no database, no background queue, no webhooks.
+- No authentication beyond an optional bearer API key, no OAuth, no multi-tenant
+  storage, no database, no background queue, no webhooks, no distributed rate limiter.
 - No human-labeled benchmark in-repo. `evals/run_claims.py` reads a gitignored
   `data/claims.csv`; the committed `data/claims.template.csv` only shows the
   format with synthetic rows.

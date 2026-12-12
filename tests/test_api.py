@@ -394,3 +394,26 @@ def test_discovery_lists_five_tools_with_three_primary():
         assert name in body
     assert "Three primary tools" in body
     assert "Two optional helpers" in body
+
+
+def test_forwarded_for_is_trusted_only_when_trust_proxy_is_on(monkeypatch):
+    monkeypatch.setattr(settings, "rate_limit_per_min", 1)
+    monkeypatch.setattr(settings, "rate_limit_per_day", 100)
+    monkeypatch.setattr(main, "analyze_github", _fake_projects("octocat"))
+    params = {"github": "octocat"}
+
+    # Off: X-Forwarded-For is ignored, so both requests use the socket address.
+    monkeypatch.setattr(settings, "trust_proxy", False)
+    first = client.get("/v1/projects", params=params, headers={"X-Forwarded-For": "203.0.113.10"})
+    second = client.get("/v1/projects", params=params, headers={"X-Forwarded-For": "203.0.113.11"})
+    assert first.status_code == 200
+    assert second.status_code == 429
+
+    # On: each forwarded client address gets its own bucket.
+    main._hits.clear()
+    main._day_hits.clear()
+    monkeypatch.setattr(settings, "trust_proxy", True)
+    first = client.get("/v1/projects", params=params, headers={"X-Forwarded-For": "203.0.113.10"})
+    second = client.get("/v1/projects", params=params, headers={"X-Forwarded-For": "203.0.113.11"})
+    assert first.status_code == 200
+    assert second.status_code == 200

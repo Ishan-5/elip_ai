@@ -2,6 +2,9 @@
 
 The Streamable HTTP endpoint is mounted inside the FastAPI app at ``/mcp``. These
 tests use an in-process ASGI transport, so no server process or network is needed.
+The main test sends a public-looking ``Host`` header, the way a deployed client
+would, and asserts the request is served because DNS-rebinding protection is off
+unless ``MCP_ALLOWED_HOSTS`` is set.
 """
 from __future__ import annotations
 
@@ -43,8 +46,11 @@ async def _exercise_mcp() -> None:
     with patch.object(mcp_server, "collect_project_evidence", fake_evidence):
         async with main.app.router.lifespan_context(main.app):
             transport = httpx.ASGITransport(app=main.app)
+            assert mcp_server.mcp.settings.stateless_http is True
             async with httpx.AsyncClient(
-                transport=transport, base_url="http://testserver"
+                transport=transport,
+                base_url="http://testserver",
+                headers={"Host": "reporank.example.com"},
             ) as http_client:
                 async with streamable_http_client(
                     "http://testserver/mcp", http_client=http_client

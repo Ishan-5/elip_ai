@@ -184,6 +184,14 @@ In the Inspector UI choose **Streamable HTTP**, set the URL to
 The result is JSON with `untrusted_text: true` and verbatim chunks. For stdio, choose
 **STDIO** with command `python` and argument `mcp_server.py`.
 
+The Streamable HTTP transport runs **stateless**: no session state is kept between
+requests, so a restart or a second instance can serve the next call. It is served from
+the same FastAPI app as REST, behind the same optional bearer key and rate limits.
+The test suite drives it through the official SDK client with a non-localhost
+`Host: reporank.example.com`; that passes because DNS-rebinding protection is disabled
+unless the operator sets `MCP_ALLOWED_HOSTS`. On Render, leave `MCP_ALLOWED_HOSTS`
+unset and set `TRUST_PROXY=1`.
+
 Example agent turn:
 
 > Candidate: "I'm applying to this AI intern role - here's my GitHub: github.com/me"

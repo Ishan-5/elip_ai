@@ -65,6 +65,7 @@ mcp = FastMCP(
         "returned fact carries a verbatim span of its source."
     ),
     streamable_http_path="/mcp",
+    stateless_http=True,
     transport_security=_TRANSPORT_SECURITY,
 )
 

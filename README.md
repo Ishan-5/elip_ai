@@ -322,7 +322,11 @@ Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
   `Authorization: Bearer <key>` (health and discovery stay open).
 - Per-key and per-IP rate limiting (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_PER_DAY`) with a
   machine-readable 429 (`code`, `retry_after`), a JD length cap (`MAX_JD_CHARS`), and a
-  response cache keyed on `(username, normalised JD)`.
+  response cache keyed on `(username, normalised JD)`. Limits are **in-memory and per
+  instance**: restarting the process resets them and two instances do not share a
+  bucket. They damp abuse; they are not a billing or security boundary.
+- `X-Forwarded-For` is ignored unless `TRUST_PROXY=1`, in which case the first value is
+  used. Only enable it behind a proxy that overwrites that header (Render/Fly do).
 - A cold run makes 1 profile call + one repo-list call per 100 repos, then 3 API calls
   per analysed repo (`/readme`, `/languages`, `/branches/{default_branch}`); dependency
   manifests come from `raw.githubusercontent.com`, outside the API rate limit.
