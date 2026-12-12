@@ -284,8 +284,11 @@ Both platforms auto-detect the `Dockerfile`; the container listens on port 8000.
 - If a key was ever pasted into chat or committed: rotate it in the provider console,
   remove it from history (`git filter-repo` / BFG), then force-push. The old key is
   dead the moment you rotate it.
-- Per-IP rate limiting (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_PER_DAY`), a JD length cap
-  (`MAX_JD_CHARS`), and a response cache keyed on `(username, normalised JD)`.
+- Optional bearer auth: set `REPORANK_API_KEY` and every `/v1/*` and `/mcp` call needs
+  `Authorization: Bearer <key>` (health and discovery stay open).
+- Per-key and per-IP rate limiting (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_PER_DAY`) with a
+  machine-readable 429 (`code`, `retry_after`), a JD length cap (`MAX_JD_CHARS`), and a
+  response cache keyed on `(username, normalised JD)`.
 - A cold run makes 1 profile call + one repo-list call per 100 repos, then 3 API calls
   per analysed repo (`/readme`, `/languages`, `/branches/{default_branch}`); dependency
   manifests come from `raw.githubusercontent.com`, outside the API rate limit.

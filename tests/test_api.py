@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app import main
+from app.config import settings
 from app.github import GithubError, Repo
 from app.text import canonicalize_readme_meta
 from app.models import EvidenceChunk, ProjectEvidence
@@ -13,7 +14,8 @@ client = TestClient(main.app)
 
 
 @pytest.fixture(autouse=True)
-def _reset_rate_limit():
+def _reset_rate_limit(monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "")
     main._hits.clear()
     main._day_hits.clear()
     yield
@@ -279,3 +281,95 @@ def test_review_rejects_overlong_jd(monkeypatch):
         },
     )
     assert response.status_code == 413
+
+
+def _fake_projects(github):
+    from app.models import GithubProfile, ProjectCard
+
+    async def fake_analyze(username):
+        return (
+            GithubProfile(
+                username=username,
+                html_url=f"https://github.com/{username}",
+            ),
+            [ProjectCard(name="demo", url=f"https://github.com/{username}/demo")],
+        )
+
+    return fake_analyze
+
+
+def test_api_key_is_optional_but_enforced_when_configured(monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "s3cret")
+    monkeypatch.setattr(main, "analyze_github", _fake_projects("octocat"))
+
+    response = client.get("/v1/projects", params={"github": "octocat"})
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert response.json()["code"] == "unauthorized"
+
+    response = client.get(
+        "/v1/projects",
+        params={"github": "octocat"},
+        headers={"Authorization": "Bearer wrong"},
+    )
+    assert response.status_code == 401
+
+    response = client.get(
+        "/v1/projects",
+        params={"github": "octocat"},
+        headers={"Authorization": "Bearer s3cret"},
+    )
+    assert response.status_code == 200
+    assert response.json()["projects"][0]["name"] == "demo"
+
+    response = client.get(
+        "/v1/projects",
+        params={"github": "octocat"},
+        headers={"X-API-Key": "s3cret"},
+    )
+    assert response.status_code == 200
+
+
+def test_health_and_discovery_stay_open_when_api_key_is_configured(monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "s3cret")
+    assert client.get("/v1/health").status_code == 200
+    assert client.get("/llms.txt").status_code == 200
+
+
+def test_mcp_requires_the_same_api_key(monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "s3cret")
+    response = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+
+
+def test_per_ip_rate_limit_returns_machine_readable_json(monkeypatch):
+    monkeypatch.setattr(settings, "rate_limit_per_min", 1)
+    monkeypatch.setattr(settings, "rate_limit_per_day", 100)
+    monkeypatch.setattr(main, "analyze_github", _fake_projects("octocat"))
+
+    assert client.get("/v1/projects", params={"github": "octocat"}).status_code == 200
+    response = client.get("/v1/projects", params={"github": "octocat"})
+    assert response.status_code == 429
+    body = response.json()
+    assert body["code"] == "rate_limited"
+    assert body["retry_after"] == int(response.headers["retry-after"])
+    assert body["retry_after"] >= 1
+    assert body["retryable"] is True
+
+
+def test_per_key_rate_limit_applies_across_ips(monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "s3cret")
+    monkeypatch.setattr(settings, "trust_proxy", True)
+    monkeypatch.setattr(settings, "rate_limit_per_min", 1)
+    monkeypatch.setattr(settings, "rate_limit_per_day", 100)
+    monkeypatch.setattr(main, "analyze_github", _fake_projects("octocat"))
+
+    headers = {"Authorization": "Bearer s3cret", "X-Forwarded-For": "203.0.113.10"}
+    assert client.get("/v1/projects", params={"github": "octocat"}, headers=headers).status_code == 200
+
+    # Different IP, same key: the per-key bucket still applies.
+    headers["X-Forwarded-For"] = "203.0.113.11"
+    response = client.get("/v1/projects", params={"github": "octocat"}, headers=headers)
+    assert response.status_code == 429
+    assert response.json()["code"] == "rate_limited"

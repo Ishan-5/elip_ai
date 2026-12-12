@@ -8,6 +8,8 @@ services:
     envVars:
       - key: GITHUB_TOKEN
         sync: false
+      - key: REPORANK_API_KEY
+        sync: false
       - key: MAX_REPOS
         value: "14"
       - key: MAX_ANALYZE

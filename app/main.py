@@ -1,6 +1,8 @@
 """RepoRank: rank a candidate's GitHub projects against a job description."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -141,14 +143,22 @@ class ProjectsResponse(BaseModel):
     projects: list[ProjectCard]
 
 
-# --- per-IP rate limiting (in-process, good enough for a single demo box) ----
+# --- optional bearer key + per-key / per-IP rate limiting --------------------
 #
-# Two windows: a short burst limiter (requests/minute) and a daily cap. If the
-# app sits behind Render/Fly/a reverse proxy, set TRUST_PROXY=1 so X-Forwarded-For
-# is used instead of the proxy's own address.
+# Auth is enforced only when REPORANK_API_KEY is set. The raw key is never stored:
+# buckets use a short SHA-256 fingerprint. Two windows apply: a burst limiter
+# (requests/minute) and a daily cap. If the app sits behind Render/Fly/a reverse
+# proxy, set TRUST_PROXY=1 so X-Forwarded-For is used instead of the proxy address.
 
 _hits: dict[str, deque[float]] = defaultdict(deque)
 _day_hits: dict[str, tuple[float, int]] = {}
+
+_LIMITED_PATHS = {
+    "/v1/rank",
+    "/v1/verify-claims",
+    "/v1/evidence",
+    "/v1/review",
+}
 
 
 def _client_ip(request: Request) -> str:
@@ -159,40 +169,85 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _rate_limited(ip: str) -> tuple[bool, str]:
+def _presented_key(request: Request) -> str | None:
+    authorization = request.headers.get("authorization", "")
+    if authorization.lower().startswith("bearer "):
+        return authorization[7:].strip() or None
+    return (request.headers.get("x-api-key") or "").strip() or None
+
+
+def _key_fingerprint(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def _requires_auth(path: str) -> bool:
+    return path == "/mcp" or (path.startswith("/v1/") and path != "/v1/health")
+
+
+def _is_rate_limited_path(path: str) -> bool:
+    return path == "/v1/projects" or path in _LIMITED_PATHS
+
+
+def _rate_limited(bucket: str) -> tuple[bool, int]:
     now = time.time()
-    window = _hits[ip]
+    window = _hits[bucket]
     while window and now - window[0] > 60:
         window.popleft()
     if len(window) >= settings.rate_limit_per_min:
-        retry = int(60 - (now - window[0])) + 1
-        return True, f"Too many requests. Try again in {retry}s."
+        return True, int(60 - (now - window[0])) + 1
 
-    day_start, count = _day_hits.get(ip, (now, 0))
+    day_start, count = _day_hits.get(bucket, (now, 0))
     if now - day_start > 86_400:
         day_start, count = now, 0
     if count >= settings.rate_limit_per_day:
-        return True, "Daily request limit reached. Try again tomorrow."
-    _day_hits[ip] = (day_start, count + 1)
+        return True, max(1, int(86_400 - (now - day_start)))
+    _day_hits[bucket] = (day_start, count + 1)
     window.append(now)
-    return False, ""
+    return False, 0
+
+
+def _error_response(status: int, code: str, detail: str, **extra) -> JSONResponse:
+    headers = (
+        {"Retry-After": str(extra["retry_after"])} if "retry_after" in extra else None
+    )
+    if status == 401:
+        headers = {"WWW-Authenticate": "Bearer"}
+    return UTF8JSONResponse(
+        status_code=status,
+        content={"detail": detail, "code": code, **extra},
+        headers=headers,
+    )
 
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if request.url.path == "/v1/projects" or (
-        request.method == "POST"
-        and request.url.path
-        in {
-            "/v1/rank",
-            "/v1/verify-claims",
-            "/v1/evidence",
-            "/v1/review",
-        }
-    ):
-        limited, message = _rate_limited(_client_ip(request))
-        if limited:
-            return UTF8JSONResponse(status_code=429, content={"detail": message})
+    path = request.url.path
+    key = _presented_key(request)
+
+    if settings.api_key and _requires_auth(path):
+        if not key or not hmac.compare_digest(key, settings.api_key):
+            return _error_response(
+                401,
+                "unauthorized",
+                "Missing or invalid API key. Send 'Authorization: Bearer <key>'.",
+            )
+
+    if _is_rate_limited_path(path):
+        # A keyed caller is limited per key *and* per IP, so rotating keys does not
+        # bypass the IP cap and sharing one key across IPs does not bypass the key cap.
+        buckets = [f"ip:{_client_ip(request)}"]
+        if key:
+            buckets.append(f"key:{_key_fingerprint(key)}")
+        for bucket in buckets:
+            limited, retry_after = _rate_limited(bucket)
+            if limited:
+                return _error_response(
+                    429,
+                    "rate_limited",
+                    f"Rate limit reached. Try again in {retry_after}s.",
+                    retry_after=retry_after,
+                    retryable=True,
+                )
     return await call_next(request)
 
 
@@ -203,6 +258,7 @@ async def health() -> dict:
         "deterministic": True,
         "embeddings_used": False,
         "github_token": bool(settings.github_token),
+        "api_key_required": bool(settings.api_key),
         "unauthenticated_api_budget": TOKENLESS_API_BUDGET,
         "max_repos": settings.max_repos,
         "max_analyze": settings.max_analyze,
