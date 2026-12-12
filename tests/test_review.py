@@ -286,7 +286,7 @@ def _rank(monkeypatch, resume_projects, resume_complete):
     )
 
 
-def test_rank_marks_matched_projects_keep_and_other_projects_add(monkeypatch):
+def test_rank_marks_matched_projects_keep_and_other_projects_add_or_check(monkeypatch):
     response = _rank(
         monkeypatch,
         [ResumeProject(title="RAG service", repo="rag-service", bullets=["Built it."])],

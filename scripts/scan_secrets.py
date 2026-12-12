@@ -9,6 +9,7 @@ This is a guard, not a vault: it catches the common accident (pasting a key into
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -41,7 +42,55 @@ def iter_files():
         yield path
 
 
-def main() -> int:
+def _history_findings() -> list[tuple[str, str, str]]:
+    """Scan every commit diff for live-looking secrets.
+
+    Returns ``(short_commit, path, label)`` tuples. The secret itself is never
+    printed, so this output is safe to paste into an issue. ``git log -p`` covers
+    added and removed lines, including files that no longer exist.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "log", "--all", "-p", "--no-color", "--format=@@@%H"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:  # pragma: no cover - git is available in CI
+        print(f"Could not run git: {exc}")
+        return []
+    if proc.returncode != 0:
+        print(f"git log failed: {proc.stderr.strip()}")
+        return []
+
+    findings: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    commit = ""
+    path = ""
+    for line in proc.stdout.splitlines():
+        if line.startswith("@@@"):
+            commit = line[3:].strip()
+            continue
+        if line.startswith("+++ b/"):
+            path = line[6:].strip()
+            continue
+        if line.startswith(("--- a/", "@@", "diff --git", "index ", "new file", "deleted file")):
+            continue
+        for label, pattern in PATTERNS:
+            if pattern.search(line):
+                key = (commit[:12], path, label)
+                if key not in seen:
+                    seen.add(key)
+                    findings.append(key)
+    return findings
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = argv if argv is not None else sys.argv[1:]
+    history = "--history" in args
+
     findings: list[tuple[Path, int, str]] = []
     for path in iter_files():
         try:
@@ -62,13 +111,25 @@ def main() -> int:
             if value.strip() and any(p.search(value) for _, p in PATTERNS):
                 findings.append((env, lineno, f"populated secret in {name.strip()}"))
 
-    if not findings:
-        print("No live-looking secrets found.")
+    historical: list[tuple[str, str, str]] = []
+    if history:
+        historical = _history_findings()
+
+    if not findings and not historical:
+        scope = "working tree and git history" if history else "working tree"
+        print(f"No live-looking secrets found in the {scope}.")
         return 0
 
-    print("Potential secrets found:\n")
-    for path, lineno, label in findings:
-        print(f"  {path.relative_to(ROOT)}:{lineno}  {label}")
+    if findings:
+        print("Potential secrets in the working tree:\n")
+        for path, lineno, label in findings:
+            print(f"  {path.relative_to(ROOT)}:{lineno}  {label}")
+
+    if historical:
+        print("Potential secrets in git history (commit, file, pattern):\n")
+        for commit, path, label in historical:
+            print(f"  {commit}  {path or '(no path)'}  {label}")
+
     print(
         "\nIf a real key was committed or shared:\n"
         "  1. Rotate it in the provider console (old key = dead).\n"
