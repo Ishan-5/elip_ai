@@ -248,3 +248,33 @@ def test_total_output_is_capped(monkeypatch):
     result = _run(evidence.get_project_evidence("octocat", "demo-service", "retrieval", k=5))
     assert sum(len(chunk.span) for chunk in result.chunks) <= MAX_EVIDENCE_CHARS
     assert result.untrusted_text is True
+
+
+def test_zero_score_chunks_are_never_returned(monkeypatch):
+    _use_transport(monkeypatch, _handler())
+    result = _run(
+        evidence.get_project_evidence("octocat", "demo-service", "zzzznotpresent")
+    )
+    assert result.chunks == []
+    assert result.reason == "no_matching_chunks"
+
+
+def test_offsets_are_exact_without_any_whitespace_normalisation(monkeypatch):
+    weird = (
+        "# Demo\n\n"
+        "Line one\twith a tab  and  two spaces.\n\n"
+        "```python\nprint('x')\n```\n\n"
+        "Tail   line with a non-breaking\u00a0space.\n"
+    )
+    _use_transport(monkeypatch, _handler(readme_text=weird))
+    canonical = canonicalize_readme_meta(weird).text
+    for query in ("tab two spaces", "print non-breaking space"):
+        result = _run(
+            evidence.get_project_evidence("octocat", "demo-service", query, k=5)
+        )
+        assert result.chunks
+        for chunk in result.chunks:
+            if chunk.source != "readme":
+                continue
+            # No strip, no collapse, no reflow: the exact slice must match.
+            assert canonical[chunk.start : chunk.end] == chunk.span

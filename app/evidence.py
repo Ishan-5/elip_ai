@@ -264,8 +264,14 @@ def rank_chunks(
     """Order chunks deterministically and cap the total returned text."""
     limit = max(1, min(int(k), MAX_K))
     scores = _bm25_scores(chunks, query)
+    # A zero BM25 score means the chunk shares no query token. Returning it as
+    # "evidence" would be noise, so only positive-scoring chunks are eligible.
     ordered = sorted(
-        zip(chunks, scores),
+        (
+            (chunk, score)
+            for chunk, score in zip(chunks, scores)
+            if score > 0.0
+        ),
         key=lambda pair: (
             -pair[1],
             0 if pair[0].source == "readme" else 1,

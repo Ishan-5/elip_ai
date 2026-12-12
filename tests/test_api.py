@@ -5,7 +5,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app import main
-from app.github import GithubError
+from app.github import GithubError, Repo
+from app.text import canonicalize_readme_meta
 from app.models import EvidenceChunk, ProjectEvidence
 
 client = TestClient(main.app)
@@ -152,3 +153,43 @@ def test_missing_repo_maps_to_404(monkeypatch):
     )
     assert response.status_code == 404
     assert response.json()["code"] == "repo_not_found"
+
+
+def test_evidence_spans_are_verbatim_over_http(monkeypatch):
+    from app import evidence
+
+    readme = "# Demo\n\nRetrieval\twith  tabs and\nnewlines.\n\n- decision logs\n"
+
+    async def fake_meta(owner, repo):
+        return Repo(
+            name=repo,
+            full_name=f"{owner}/{repo}",
+            url=f"https://github.com/{owner}/{repo}",
+            default_branch="main",
+        )
+
+    async def fake_readme(owner, repo, branch):
+        return readme, "README.md"
+
+    monkeypatch.setattr(evidence, "fetch_repo_meta", fake_meta)
+    monkeypatch.setattr(evidence, "fetch_readme", fake_readme)
+
+    async def real_evidence(github, repo, query, k, sources):
+        return await evidence.get_project_evidence(github, repo, query, k, sources)
+
+    monkeypatch.setattr(main, "get_project_evidence", real_evidence)
+    response = client.post(
+        "/v1/evidence",
+        json={
+            "github": "octocat",
+            "repo": "demo",
+            "query": "retrieval tabs newlines",
+        },
+    )
+    assert response.status_code == 200
+    canonical = canonicalize_readme_meta(readme).text
+    chunks = response.json()["chunks"]
+    assert chunks
+    for chunk in chunks:
+        assert canonical[chunk["start"] : chunk["end"]] == chunk["span"]
+    assert any("\t" in chunk["span"] or "\n" in chunk["span"] for chunk in chunks)

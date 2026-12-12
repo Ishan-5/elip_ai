@@ -164,7 +164,9 @@ deterministically on source, offset and heading path. Each chunk returns `source
 `heading_path`, verbatim `span`, `start`/`end`, `score` and `readme_truncated`; for
 README chunks `canonical_readme[start:end] == span`. Add `"sources":["dependencies"]`
 to include manifests, labelled by filename. `k` is capped at 5, the query at 500
-characters, and total output at 12,000 characters. `untrusted_text` is always `true`;
+characters, and total output at 12,000 characters. Only chunks with a positive BM25
+score are returned; if none match, `chunks` is empty and `reason` is
+`no_matching_chunks`. `untrusted_text` is always `true`;
 hidden elements and HTML comments are stripped before chunking, and instruction-like
 paragraphs are never returned as evidence. A missing README is an empty result with
 `reason: "readme_missing"`, not an error; a missing or private repo returns
