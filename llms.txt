@@ -133,7 +133,7 @@ objects the GitHub API returned.
 
 ## Docs
 
-- Integration guide: `/docs/INTEGRATION.md`
-- Limits: `/docs/LIMITS.md`
-- Deployment: `/docs/DEPLOY.md`
-- Testing: `/docs/TESTING.md`
+- Integration guide: https://github.com/Ishan-5/reporank/blob/main/docs/INTEGRATION.md
+- Limits: https://github.com/Ishan-5/reporank/blob/main/docs/LIMITS.md
+- Deployment: https://github.com/Ishan-5/reporank/blob/main/docs/DEPLOY.md
+- Testing: https://github.com/Ishan-5/reporank/blob/main/docs/TESTING.md
