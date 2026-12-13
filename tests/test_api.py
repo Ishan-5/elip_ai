@@ -143,6 +143,30 @@ def test_evidence_endpoint_is_available_on_v1(monkeypatch):
     assert body["untrusted_text"] is True
 
 
+def test_readme_endpoint_returns_the_full_canonical_readme(monkeypatch):
+    from app.models import RepoReadme
+
+    async def fake_readme(github, repo):
+        return RepoReadme(
+            repo=repo,
+            url=f"https://github.com/{github}/{repo}",
+            default_branch="main",
+            readme_path="README.md",
+            readme="# Demo\n\nRetrieval with citations.\n",
+            readme_chars=32,
+            readme_original_chars=32,
+        )
+
+    monkeypatch.setattr(main, "get_repo_readme", fake_readme)
+    response = client.get("/v1/readme", params={"github": "octocat", "repo": "demo"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["readme"].startswith("# Demo")
+    assert body["readme_path"] == "README.md"
+    assert body["default_branch"] == "main"
+    assert body["untrusted_text"] is True
+
+
 def test_missing_repo_maps_to_404(monkeypatch):
     async def missing(*args, **kwargs):
         raise GithubError("Repository not found.", "repo_not_found")
@@ -375,10 +399,11 @@ def test_per_key_rate_limit_applies_across_ips(monkeypatch):
     assert response.json()["code"] == "rate_limited"
 
 
-def test_discovery_lists_five_tools_with_three_primary():
+def test_discovery_lists_six_tools_with_three_primary():
     names = [
         "get_github_projects",
         "get_project_evidence",
+        "get_repo_readme",
         "verify_claims",
         "rank_projects_for_jd",
         "review_resume_project",
@@ -386,14 +411,18 @@ def test_discovery_lists_five_tools_with_three_primary():
     card = client.get("/.well-known/mcp/server-card.json").json()
     assert [tool["name"] for tool in card["tools"]] == names
     primary = {tool["name"] for tool in card["tools"] if tool["primary"]}
-    assert primary == {"get_github_projects", "get_project_evidence", "verify_claims"}
+    assert primary == {
+        "get_github_projects",
+        "get_project_evidence",
+        "get_repo_readme",
+    }
     assert card["transport"]["url"] == "/mcp"
 
     body = client.get("/llms.txt").text
     for name in names:
         assert name in body
     assert "Three primary tools" in body
-    assert "Two optional helpers" in body
+    assert "Three optional helpers" in body
 
 
 def test_forwarded_for_is_trusted_only_when_trust_proxy_is_on(monkeypatch):

@@ -19,10 +19,16 @@ from mcp.client.streamable_http import streamable_http_client
 
 import mcp_server
 from app import main
-from app.models import ClaimSpan, ClaimVerdict, EvidenceChunk, ProjectEvidence
+from app.models import (
+    ClaimSpan,
+    ClaimVerdict,
+    EvidenceChunk,
+    ProjectEvidence,
+    RepoReadme,
+)
 
-PRIMARY = {"get_github_projects", "get_project_evidence", "verify_claims"}
-HELPERS = {"rank_projects_for_jd", "review_resume_project"}
+PRIMARY = {"get_github_projects", "get_project_evidence", "get_repo_readme"}
+HELPERS = {"verify_claims", "rank_projects_for_jd", "review_resume_project"}
 
 
 async def _exercise_mcp() -> None:
@@ -43,7 +49,21 @@ async def _exercise_mcp() -> None:
             ],
         )
 
-    with patch.object(mcp_server, "collect_project_evidence", fake_evidence):
+    async def fake_readme(github, repo):
+        return RepoReadme(
+            repo=repo,
+            url=f"https://github.com/{github}/{repo}",
+            default_branch="main",
+            readme_path="README.md",
+            readme="# Demo\n\nA retrieval service with citations.\n",
+            readme_chars=42,
+            readme_original_chars=42,
+        )
+
+    with (
+        patch.object(mcp_server, "collect_project_evidence", fake_evidence),
+        patch.object(mcp_server, "collect_repo_readme", fake_readme),
+    ):
         async with main.app.router.lifespan_context(main.app):
             transport = httpx.ASGITransport(app=main.app)
             assert mcp_server.mcp.settings.stateless_http is True
@@ -58,7 +78,7 @@ async def _exercise_mcp() -> None:
                     async with ClientSession(read, write) as session:
                         init = await session.initialize()
                         assert init.serverInfo.name == "reporank"
-                        assert init.serverInfo.version == "2.0.0"
+                        assert init.serverInfo.version == "2.1.0"
 
                         listed = await session.list_tools()
                         tools = {tool.name: tool for tool in listed.tools}
@@ -91,6 +111,16 @@ async def _exercise_mcp() -> None:
                         payload = json.loads(result.content[0].text)
                         assert payload["untrusted_text"] is True
                         assert payload["chunks"][0]["span"] == "retrieval service"
+
+                        result = await session.call_tool(
+                            "get_repo_readme",
+                            arguments={"github": "octocat", "repo": "demo"},
+                        )
+                        assert not result.isError
+                        readme = json.loads(result.content[0].text)
+                        assert readme["untrusted_text"] is True
+                        assert "retrieval service" in readme["readme"]
+                        assert readme["readme_path"] == "README.md"
 
                         verdict = ClaimVerdict(
                             text="Built a retrieval service",
@@ -128,7 +158,7 @@ async def _exercise_mcp() -> None:
                         assert body["claims"][0]["verdict"] == "supported"
 
 
-def test_mcp_exposes_five_annotated_tools_and_primary_flow():
+def test_mcp_exposes_six_annotated_tools_and_primary_flow():
     asyncio.run(_exercise_mcp())
 
 

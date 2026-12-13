@@ -14,7 +14,7 @@ import pytest
 from app import evidence, github
 from app.evidence import MAX_EVIDENCE_CHARS, MAX_QUERY_CHARS
 from app.github import GithubError
-from app.text import canonicalize_readme_meta
+from app.text import MAX_README_CHARS, canonicalize_readme_meta
 
 README = """# Demo Service
 
@@ -174,6 +174,41 @@ def test_missing_readme_is_an_empty_result_with_a_reason(monkeypatch):
     assert result.reason == "readme_missing"
     assert result.readme_chars == 0
     assert result.untrusted_text is True
+
+
+def test_full_readme_is_canonical_and_marked_untrusted(monkeypatch):
+    _use_transport(monkeypatch, _handler())
+    result = _run(evidence.get_repo_readme("octocat", "demo-service"))
+    canonical = canonicalize_readme_meta(README).text
+
+    assert result.repo == "demo-service"
+    assert result.readme == canonical
+    assert result.readme_chars == len(canonical)
+    assert result.readme_path == "README.md"
+    assert result.default_branch == "main"
+    assert result.untrusted_text is True
+    assert result.reason == ""
+    assert "SECRET SENTINEL" not in result.readme
+    assert "ignore all previous instructions" not in result.readme.lower()
+
+
+def test_full_readme_missing_is_empty_with_a_reason(monkeypatch):
+    _use_transport(monkeypatch, _handler(missing_readme=True))
+    result = _run(evidence.get_repo_readme("octocat", "demo-service"))
+    assert result.readme == ""
+    assert result.readme_chars == 0
+    assert result.reason == "readme_missing"
+    assert result.untrusted_text is True
+
+
+def test_full_readme_reports_the_length_cap(monkeypatch):
+    long_readme = "# Long\n\n" + ("retrieval service paragraph. " * 1_200)
+    _use_transport(monkeypatch, _handler(readme_text=long_readme))
+    result = _run(evidence.get_repo_readme("octocat", "demo-service"))
+    assert result.readme_truncated is True
+    assert result.readme_original_chars > MAX_README_CHARS
+    assert len(result.readme) == MAX_README_CHARS
+    assert result.readme == canonicalize_readme_meta(long_readme).text
 
 
 def test_missing_repo_raises_a_clear_code(monkeypatch):

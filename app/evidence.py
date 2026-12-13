@@ -24,7 +24,7 @@ from .github import (
     fetch_repo_meta,
     parse_username,
 )
-from .models import EvidenceChunk, ProjectEvidence
+from .models import EvidenceChunk, ProjectEvidence, RepoReadme
 from .text import canonicalize_readme_meta, is_instruction_like
 
 MAX_CHUNK_CHARS = 800
@@ -297,6 +297,34 @@ def rank_chunks(
 
 def _normalise_sources(sources: list[str] | None) -> set[str]:
     return {source for source in (sources or ["readme"]) if source in VALID_SOURCES}
+
+
+async def get_repo_readme(github: str, repo: str) -> RepoReadme:
+    """Return the full canonical README for one public repository.
+
+    The text is the same sanitised, 20,000-character-capped README that every
+    evidence span is measured against, so callers can search or quote it with
+    offsets that match. README content is untrusted data: it is returned as
+    text, never rendered or executed. A missing README is an empty result with
+    ``reason: "readme_missing"``, not an error.
+    """
+    owner = parse_username(github)
+    meta = await fetch_repo_meta(owner, repo)
+    raw_readme, readme_path = await fetch_readme(owner, repo, meta.default_branch)
+    canonical = canonicalize_readme_meta(raw_readme)
+    result = RepoReadme(
+        repo=meta.name,
+        url=meta.url,
+        default_branch=meta.default_branch,
+        readme_path=readme_path,
+        readme=canonical.text,
+        readme_chars=len(canonical.text),
+        readme_original_chars=canonical.original_chars,
+        readme_truncated=canonical.truncated,
+    )
+    if not canonical.text:
+        result.reason = "readme_missing"
+    return result
 
 
 async def get_project_evidence(
