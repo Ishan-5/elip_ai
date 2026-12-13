@@ -1,8 +1,8 @@
-"""Reproduce the audit findings against a public profile.
+"""Rank a public profile in the terminal.
 
-    python scripts/repro_profile.py octocat [path/to/jd.txt]
+    python scripts/rank_profile.py octocat [path/to/jd.txt]
 
-This runs the *same* deterministic pipeline the API uses:
+This runs the same deterministic pipeline the API uses, without a server:
 
   - every public repo GitHub returned and why it was skipped
   - the canonical skill stack per repo (README + dependency evidence)

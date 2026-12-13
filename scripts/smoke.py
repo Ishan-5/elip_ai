@@ -1,16 +1,20 @@
 """Smoke test the three primary tools over REST.
 
     python scripts/smoke.py
-    python scripts/smoke.py --base-url http://127.0.0.1:8000 --github octocat --repo Spoon-Knife
+    python scripts/smoke.py --base-url https://reporank-i2pb.onrender.com
     python scripts/smoke.py --api-key "$REPORANK_API_KEY"
+    python scripts/smoke.py --claims
 
 Exercises, in order:
 
 1. ``get_github_projects`` -> ``GET /v1/projects``
-2. ``get_project_evidence`` -> ``POST /v1/evidence`` (query ``forking`` on
-   ``octocat/Spoon-Knife``; the returned span is re-checked against the raw
+2. ``get_repo_readme`` -> ``GET /v1/readme`` (the returned text is compared with
+   the canonicalised raw README, so a drifted or truncated copy fails the run)
+3. ``get_project_evidence`` -> ``POST /v1/evidence`` (query ``forking`` on
+   ``octocat/Spoon-Knife``; the returned span is re-checked against the canonical
    README, so a fabricated offset fails the run)
-3. ``verify_claims`` -> ``POST /v1/verify-claims``
+4. ``verify_claims`` -> ``POST /v1/verify-claims`` (optional helper, run with
+   ``--claims``)
 
 Prints one PASS/FAIL line per check and exits non-zero if anything fails. It reads
 only public data and sends no resume text: the claim is taken from a public README
@@ -37,6 +41,17 @@ from app.text import canonicalize_readme_meta  # noqa: E402
 VERDICTS = {"supported", "not_evidenced", "contradicted"}
 
 
+def _raw_readme_url(github: str, repo: str, project: dict) -> str:
+    provenance = project.get("provenance") or {}
+    branch = provenance.get("default_branch") or "main"
+    path = project.get("readme_path") or "README.md"
+    return (
+        "https://raw.githubusercontent.com/"
+        f"{quote(github, safe='')}/{quote(repo, safe='')}/"
+        f"{quote(branch, safe='/')}/{quote(path, safe='/')}"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -58,6 +73,11 @@ def main(argv: list[str] | None = None) -> int:
         "--api-key",
         default=os.getenv("REPORANK_API_KEY", ""),
         help="optional bearer key (default: REPORANK_API_KEY)",
+    )
+    parser.add_argument(
+        "--claims",
+        action="store_true",
+        help="also check the optional verify_claims helper",
     )
     parser.add_argument("--timeout", type=float, default=300.0)
     args = parser.parse_args(argv)
@@ -115,7 +135,33 @@ def main(argv: list[str] | None = None) -> int:
                     fact_text = fact["fact"]
                     break
 
-            # 2. get_project_evidence
+            # Fetch the canonical README once so the full-README and chunk checks
+            # compare against the same string the server measures spans on.
+            readme = ""
+            raw_detail = ""
+            raw = client.get(_raw_readme_url(args.github, repo, project))
+            if raw.status_code == 200:
+                readme = canonicalize_readme_meta(raw.text).text
+            else:
+                raw_detail = f", raw README HTTP {raw.status_code}"
+
+            # 2. get_repo_readme
+            resp = client.get("/v1/readme", params={"github": args.github, "repo": repo})
+            body = resp.json() if resp.status_code == 200 else {}
+            full_readme = body.get("readme", "")
+            detail = f"HTTP {resp.status_code}, {len(full_readme)} chars{raw_detail}"
+            canonical_match = bool(readme) and full_readme == readme
+            check(
+                "get_repo_readme",
+                resp.status_code == 200
+                and body.get("untrusted_text") is True
+                and bool(body.get("readme_path"))
+                and bool(full_readme)
+                and (canonical_match if readme else True),
+                detail + ("; canonical match" if canonical_match else ""),
+            )
+
+            # 3. get_project_evidence
             resp = client.post(
                 "/v1/evidence",
                 json={
@@ -128,22 +174,6 @@ def main(argv: list[str] | None = None) -> int:
             body = resp.json() if resp.status_code == 200 else {}
             chunks = body.get("chunks", [])
             detail = f"HTTP {resp.status_code}, {len(chunks)} chunks"
-
-            readme = ""
-            if resp.status_code == 200 and chunks:
-                provenance = project.get("provenance") or {}
-                branch = provenance.get("default_branch") or "main"
-                path = project.get("readme_path") or "README.md"
-                raw_url = (
-                    "https://raw.githubusercontent.com/"
-                    f"{quote(args.github, safe='')}/{quote(repo, safe='')}/"
-                    f"{quote(branch, safe='/')}/{quote(path, safe='/')}"
-                )
-                raw = httpx.get(raw_url, timeout=args.timeout)
-                if raw.status_code == 200:
-                    readme = canonicalize_readme_meta(raw.text).text
-                else:
-                    detail += f", README fetch HTTP {raw.status_code}"
 
             spans_ok = all(
                 isinstance(chunk.get("span"), str)
@@ -167,23 +197,24 @@ def main(argv: list[str] | None = None) -> int:
                 detail + ("; span verified inside README" if inside_readme else ""),
             )
 
-            # 3. verify_claims
-            claim = fact_text[:300] if fact_text else f"Worked on {repo}"
-            resp = client.post(
-                "/v1/verify-claims",
-                json={
-                    "github": args.github,
-                    "claims": [{"text": claim, "repo": repo}],
-                },
-            )
-            body = resp.json() if resp.status_code == 200 else {}
-            verdicts = body.get("claims", [])
-            verdict = verdicts[0].get("verdict") if verdicts else None
-            check(
-                "verify_claims",
-                resp.status_code == 200 and verdict in VERDICTS,
-                f"HTTP {resp.status_code}, verdict={verdict}",
-            )
+            # 4. verify_claims (optional helper)
+            if args.claims:
+                claim = fact_text[:300] if fact_text else f"Worked on {repo}"
+                resp = client.post(
+                    "/v1/verify-claims",
+                    json={
+                        "github": args.github,
+                        "claims": [{"text": claim, "repo": repo}],
+                    },
+                )
+                body = resp.json() if resp.status_code == 200 else {}
+                verdicts = body.get("claims", [])
+                verdict = verdicts[0].get("verdict") if verdicts else None
+                check(
+                    "verify_claims",
+                    resp.status_code == 200 and verdict in VERDICTS,
+                    f"HTTP {resp.status_code}, verdict={verdict}",
+                )
     except httpx.HTTPError as exc:
         print(f"[FAIL] transport - {exc}")
         return 1
@@ -191,7 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     if failures:
         print(f"\n{len(failures)} check(s) failed: {', '.join(failures)}")
         return 1
-    print("\nAll three primary tools passed over REST.")
+    suffix = " and the optional helper" if args.claims else ""
+    print(f"\nAll primary checks{suffix} passed over REST.")
     return 0
 
 
