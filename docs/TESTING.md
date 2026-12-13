@@ -37,7 +37,7 @@ Live checks need a running server:
 | Data handling | `tests/test_personal_data.py` | Resume, claim and JD text never logged, cached or written to disk |
 | Ecosystems | `tests/test_ecosystems.py` | Each supported manifest maps libraries to skills |
 | Demo | `tests/test_demo.py` | Offline demo mode needs no network and prints both verdicts |
-| Scripts | `tests/test_verify_file.py`, `tests/test_run_claims.py` | Bullet-file verification and local claim reports |
+| Scripts | `tests/test_verify_file.py`, `tests/test_run_claims.py` | Bullet-file claim checks and local claim reports |
 
 The suite also runs the eval fixtures as a regression gate.
 

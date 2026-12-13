@@ -63,7 +63,8 @@ is public-read only: it raises the rate limit and never unlocks private code.
 
 **Public demo (current):** leave `REPORANK_API_KEY` unset and set a server-side
 `GITHUB_TOKEN`. Anyone can call the service; the token and its quota stay on the
-server.
+server. RepoRank is a backend tool, not a candidate connector: there is no OAuth
+and no account access, only public repository reads.
 
 **Keyed deploy:** set `REPORANK_API_KEY` to a long random value. REST callers send
 `Authorization: Bearer <key>` or `X-API-Key: <key>`. MCP clients must support

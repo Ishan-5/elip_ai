@@ -86,8 +86,10 @@ RepoRank is deliberately small and deterministic. These are the things it does
 ## Auth and hosting
 
 - The only auth is an optional **static bearer key** (`REPORANK_API_KEY`). There
-  is no OAuth. An MCP client that only supports OAuth cannot attach that key to
-  `/mcp`; use stdio, a client that sends custom headers, or a keyless deploy.
+  is no OAuth and no account access, and RepoRank is not a candidate connector.
+  An MCP client that only supports OAuth cannot attach that key to `/mcp`; use
+  stdio, a client that sends custom headers, a client that handles unauthenticated
+  Streamable HTTP, or a REST call.
 - Recommended public setup: leave `REPORANK_API_KEY` unset, set a server-side
   `GITHUB_TOKEN`, and keep strict `RATE_LIMIT_PER_MIN` / `RATE_LIMIT_PER_DAY`.
   The token stays on the server and is never returned to a caller.

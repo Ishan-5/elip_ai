@@ -18,6 +18,11 @@ install, no extra form. Call `get_github_projects` first, then
 `get_project_evidence` for a specific requirement, or `get_repo_readme` when the
 whole README is needed.
 
+RepoRank is a read-only backend tool, not a candidate connector. It does not
+replace Elip's own MCP server at `mcp.tryelip.ai`: Elip exposes MCP to
+candidates, while RepoRank is a service Elip calls. There is no OAuth and no
+account access.
+
 ## For agents
 
 Three primary tools cover the normal flow. Three optional helpers cover the rest.
@@ -25,6 +30,12 @@ Three primary tools cover the normal flow. Three optional helpers cover the rest
 - MCP endpoint: Streamable HTTP at `/mcp` on the deployment URL (same app as
   REST); stdio via `python mcp_server.py`; standalone HTTP via
   `python mcp_server.py --http`.
+- Claude Code: `claude mcp add --transport http reporank https://reporank-i2pb.onrender.com/mcp`
+- Cursor: add `{"mcpServers": {"reporank": {"url": "https://reporank-i2pb.onrender.com/mcp"}}}`
+  to `.cursor/mcp.json` or `~/.cursor/mcp.json`.
+- Streamable HTTP clients must send `Accept: application/json, text/event-stream`.
+  Responses are server-sent events, not plain JSON. Use REST when a client cannot
+  handle SSE.
 - **Primary tools**
   - `get_github_projects(github, limit=20)` -> structured project cards with
     summaries, stack, languages, links and `evidence_facts`.
@@ -51,10 +62,10 @@ Three primary tools cover the normal flow. Three optional helpers cover the rest
   OpenAPI at `/openapi.json`, docs at `/docs`.
 - Health: `GET /v1/health`. Use it before a bulk run; a free-tier host cold-starts
   in 30-60 seconds.
-- Auth: if `REPORANK_API_KEY` is set, every `/v1/*` and `/mcp` call needs
-  `Authorization: Bearer <key>` (or `X-API-Key`). Health and discovery stay open.
-  Rate limits are per key and per IP and return JSON with `code` and
-  `retry_after`.
+- Auth: there is no OAuth and no account access. If `REPORANK_API_KEY` is set,
+  every `/v1/*` and `/mcp` call needs `Authorization: Bearer <key>` (or
+  `X-API-Key`). Health and discovery stay open. Rate limits are per key and per
+  IP and return JSON with `code` and `retry_after`.
 
 ## Response shape
 
@@ -85,7 +96,7 @@ refer to the sanitised README, and `readme_truncated: true` means the
 
 `get_project_evidence` chunks the canonical README on headings and paragraphs
 (~400-800 characters, never inside a code fence) and ranks chunks with BM25 using
-the same tokenizer as claim verification. Up to 5 chunks, query <= 500
+the same tokenizer as claim checking. Up to 5 chunks, query <= 500
 characters, output <= 12,000 characters. Only positive-scoring chunks are
 returned; no match yields empty `chunks` and `reason: "no_matching_chunks"`.
 `sources` may add dependency manifests labelled by filename. The query is
@@ -113,12 +124,14 @@ Resume input is optional and always parsed by the caller. Matching uses a repo
 hint or an exact/near-exact title only; bullets are never inspected. Status is
 `matched`, `missing`, `ambiguous` or `unmatched`; ambiguous results list
 candidates instead of guessing, and `missing` is used only with a failed repo
-hint or when the caller marks the project list complete. Claim verification is
+hint or when the caller marks the project list complete. Claim checking is
 deterministic: numbers with units, tool/library names from the README,
 dependency files and a fixed skills list. Numbers are normalised before
-comparison, and within 5% counts as supported with a note. Resume, claim and JD
-text is personal data: it is never logged, cached or written to disk, and
-requests that contain it bypass the response cache.
+comparison, and within 5% counts as supported with a note. `supported` means the
+README backs the claim; it is not verification of personal contribution and must
+not be presented as verified or guaranteed. Resume, claim and JD text is personal
+data: it is never logged, cached or written to disk, and requests that contain it
+bypass the response cache.
 
 ## Ranking model
 

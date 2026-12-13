@@ -109,8 +109,9 @@
         should stay off the resume are reported explicitly. The <a href="/docs" target="_blank" rel="noopener">API</a>
         and the MCP server at <code>/mcp</code> lead with three primary tools -
         <code>get_github_projects</code>, <code>get_project_evidence</code> and
-        <code>get_repo_readme</code> - so an agent like Elip's can call them when a candidate
-        drops a GitHub link. <code>verify_claims</code>, <code>rank_projects_for_jd</code> and
+        <code>get_repo_readme</code> - so a read-only backend tool like Elip's can call them when a
+        candidate drops a GitHub link. It needs no OAuth and never accesses an account.
+        <code>verify_claims</code>, <code>rank_projects_for_jd</code> and
         <code>review_resume_project</code> remain as optional helpers.
       </p>
     </section>
