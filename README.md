@@ -297,3 +297,4 @@ unauthenticated. Full steps are in [`docs/DEPLOY.md`](docs/DEPLOY.md).
 - [`docs/DEPLOY.md`](docs/DEPLOY.md) - Render, environment variables, monitoring
 - [`docs/TESTING.md`](docs/TESTING.md) - test suite, eval gate and live checks
 - [`llms.txt`](llms.txt) - machine-readable tool and response reference
+  
